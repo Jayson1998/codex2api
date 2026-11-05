@@ -17,6 +17,7 @@ import (
 	"github.com/codex2api/database"
 	"github.com/codex2api/internal/imagestore"
 	"github.com/codex2api/proxy"
+	"github.com/tidwall/gjson"
 )
 
 func TestImagePipelineQueueSavesEachOutputWithoutBase64Aggregation(t *testing.T) {
@@ -43,7 +44,21 @@ func TestImagePipelineQueueSavesEachOutputWithoutBase64Aggregation(t *testing.T)
 	encoded := base64.StdEncoding.EncodeToString(tinyPNG(t))
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		var forwarded json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&forwarded); err != nil {
+			t.Errorf("decode queued upstream request: %v", err)
+			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if effort := gjson.GetBytes(forwarded, "reasoning.effort"); effort.Exists() {
+			fmt.Fprintf(w, "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_value\",\"message\":%q}}}\n\n",
+				fmt.Sprintf("Complexity '%s' is not supported for this image model.", effort.String()))
+			return
+		}
+		if got := len(gjson.GetBytes(forwarded, "input.0.content").Array()); got != 7 {
+			t.Errorf("queued edit has %d content parts, want text plus all six references", got)
+		}
 		fmt.Fprint(w, `data: {"type":"response.completed","response":{"output":[{"type":"image_generation_call","result":"`+encoded+`","output_format":"png"}]}}`+"\n\n")
 	}))
 	defer upstream.Close()
@@ -68,7 +83,10 @@ func TestImagePipelineQueueSavesEachOutputWithoutBase64Aggregation(t *testing.T)
 	proxy.ConfigureImagePipeline(1)
 	proxy.ConfigureImageExecutionLimit(2)
 	strict := false
-	req := imageGenerationJobPayload{Model: "gpt-image-2", Prompt: "draw a cat", Size: "auto", N: 2, OutputFormat: "png", StrictSize: &strict, InputImages: []string{"data:image/png;base64," + encoded}}
+	req := imageGenerationJobPayload{Model: "gpt-image-2", Prompt: "draw a cat", Size: "auto", N: 2, OutputFormat: "png", StrictSize: &strict, InputImages: []string{
+		"data:image/png;base64," + encoded, "data:image/png;base64," + encoded, "data:image/png;base64," + encoded,
+		"data:image/png;base64," + encoded, "data:image/png;base64," + encoded, "data:image/png;base64," + encoded,
+	}}
 	if err := prepareQueueInputs(&req); err != nil {
 		t.Fatal(err)
 	}

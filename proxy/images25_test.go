@@ -31,6 +31,11 @@ func TestGPTImage25ImagesIngressToUpstream(t *testing.T) {
 		forwarded := readUpstreamRequestBody(r)
 		observed <- forwarded
 		w.Header().Set("Content-Type", "text/event-stream")
+		if effort := gjson.GetBytes(forwarded, "reasoning.effort"); effort.Exists() {
+			fmt.Fprintf(w, "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_value\",\"message\":%q}}}\n\n",
+				fmt.Sprintf("Complexity '%s' is not supported for this image model.", effort.String()))
+			return
+		}
 		fmt.Fprint(w, `data: {"type":"response.completed","response":{"tool_usage":{"image_gen":{"input_tokens":1550,"input_tokens_details":{"text_tokens":29,"image_tokens":1521},"output_tokens":515,"output_tokens_details":{"image_tokens":515}}},"tools":[{"type":"image_generation","model":"gpt-image-2-codex"}],"output":[{"type":"image_generation_call","result":"`+tinyPNGBase64+`","output_format":"png"}]}}`+"\n\n")
 	}))
 	defer upstream.Close()
@@ -43,6 +48,9 @@ func TestGPTImage25ImagesIngressToUpstream(t *testing.T) {
 		model, quality, mode, driver string
 		stream                       bool
 	}{
+		{"gpt-image-2", "auto", "generate", "gpt-5.6-luna", false},
+		{"gpt-image-2", "high", "json", "gpt-5.6-sol", false},
+		{"gpt-image-2", "medium", "studio_edit", "gpt-5.6-luna", false},
 		{"gpt-image-2.5-flare", "xhigh", "generate", "gpt-5.6-sol", false},
 		{"gpt-image-2.5-sunburst", "max", "generate", "gpt-5.6-terra", true},
 		{"gpt-image-2.5-sunburst-2026-09-08", "max", "json", "gpt-5.6-sol", false},
@@ -51,6 +59,12 @@ func TestGPTImage25ImagesIngressToUpstream(t *testing.T) {
 		{"gpt-image-2.5-sunburst", "xhigh", "studio_edit", "gpt-5.6-terra", false},
 	} {
 		t.Run(tc.mode+tc.model, func(t *testing.T) {
+			t.Cleanup(func() {
+				select {
+				case <-observed:
+				default:
+				}
+			})
 			// One handler observes changes made between requests without restarting.
 			UpdateRuntimeSettings(func(current RuntimeSettings) RuntimeSettings {
 				current.CodexImagesMainModel = tc.driver
@@ -109,6 +123,13 @@ func TestGPTImage25ImagesIngressToUpstream(t *testing.T) {
 				t.Fatalf("image request failed: %d %s", recorder.Code, recorder.Body.String())
 			}
 			forwarded := <-observed
+			if gjson.GetBytes(forwarded, "reasoning.effort").Exists() {
+				t.Fatalf("image request must leave unsupported reasoning effort unset: %s", forwarded)
+			}
+			if gjson.GetBytes(forwarded, "reasoning.summary").String() != "auto" ||
+				gjson.GetBytes(forwarded, "include.0").String() != "reasoning.encrypted_content" {
+				t.Fatalf("image request lost reasoning metadata: %s", forwarded)
+			}
 			if gjson.GetBytes(forwarded, "model").String() != tc.driver || gjson.GetBytes(forwarded, "tools.0.model").String() != tc.model || gjson.GetBytes(forwarded, "tools.0.quality").String() != tc.quality {
 				t.Fatalf("outbound model/quality changed: %s", forwarded)
 			}
@@ -140,21 +161,16 @@ func TestGPTImage25UsageAndResponsesModel(t *testing.T) {
 }
 
 func TestGPTImage25OfficialPricingIgnoresBatch(t *testing.T) {
-	body := []byte(`Image generation models
-Standard
-### Grouped Pricing Table data
-| Model | Modality | Input | Cached input | Output |
-| --- | --- | --- | --- | --- |
-| gpt-image-2.5-flare | Image | $8.00 | $2.00 | $30.00 |
-| gpt-image-2.5-flare | Text | $5.00 | $1.25 | - |
-
-Batch
-### Grouped Pricing Table data
-| Model | Modality | Input | Cached input | Output |
-| --- | --- | --- | --- | --- |
-| gpt-image-2.5-flare | Image | $4.00 | $1.00 | $15.00 |
+	body := []byte(`
+<section data-pricing-tier="standard"><table><thead><tr><th>Model</th><th>Modality</th><th>Input</th><th>Cached input</th><th>Output</th></tr></thead><tbody>
+<tr><td>gpt-image-2.5-flare</td><td>Image</td><td>$8.00</td><td>$2.00</td><td>$30.00</td></tr>
+<tr><td>gpt-image-2.5-flare</td><td>Text</td><td>$5.00</td><td>$1.25</td><td>-</td></tr>
+</tbody></table></section>
+<section data-pricing-tier="batch"><table><thead><tr><th>Model</th><th>Modality</th><th>Input</th><th>Cached input</th><th>Output</th></tr></thead><tbody>
+<tr><td>gpt-image-2.5-flare</td><td>Image</td><td>$4.00</td><td>$1.00</td><td>$15.00</td></tr>
+</tbody></table></section>
 `)
-	prices, err := ParseOpenAIOfficialPricingMarkdown(body)
+	prices, err := ParseOpenAIOfficialPricingHTML(body)
 	if err != nil {
 		t.Fatal(err)
 	}
