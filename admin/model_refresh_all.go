@@ -39,6 +39,7 @@ var modelRefreshChannelOrder = []string{
 	database.UpstreamChannelGrok,
 	database.UpstreamChannelAntigravity,
 	database.UpstreamChannelKiro,
+	database.UpstreamChannelOpenCode,
 }
 
 // channelModelRefreshResult 是单个渠道的刷新结果。
@@ -193,6 +194,7 @@ func (h *Handler) defaultModelRefreshFuncs() map[string]channelModelRefreshFunc 
 		database.UpstreamChannelGrok:        h.refreshGrokChannelModels,
 		database.UpstreamChannelAntigravity: h.refreshAntigravityChannelModels,
 		database.UpstreamChannelKiro:        h.refreshKiroChannelModels,
+		database.UpstreamChannelOpenCode:    h.refreshOpenCodeChannelModels,
 	}
 }
 
@@ -214,8 +216,10 @@ func (h *Handler) modelPricingCatalogKeys(ctx context.Context) []string {
 		}
 	}
 	appendUnique(append(h.grokBillingModelIDs(), grokDefaultDisplayModelIDs()...))
+	appendUnique(append(h.claudeChannelModels(), claudeDefaultDisplayModelIDs()...))
 	appendUnique(h.antigravityChannelModels())
-	appendUnique(h.claudeChannelModels())
+	appendUnique(h.kiroChannelModels())
+	appendUnique(h.openCodeChannelModels())
 	return keys
 }
 
@@ -413,6 +417,7 @@ func (h *Handler) refreshCodexChannelModels(ctx context.Context, emit modelRefre
 	now := time.Now().UTC()
 	h.probePlanGroups(ctx, database.UpstreamChannelCodex, h.planGroupsFor(isCodexOAuthAccount), &result, emit,
 		func(ctx context.Context, group modelRefreshPlanGroup) (int, []string, error) {
+			observed := group.Sample.CodexModelObservation()
 			manifest, err := proxy.FetchCodexModelsManifest(ctx, group.Sample, h.store.ResolveProxyForAccount(group.Sample), "", "", nil)
 			if err != nil {
 				return 0, nil, err
@@ -424,6 +429,15 @@ func (h *Handler) refreshCodexChannelModels(ctx context.Context, emit modelRefre
 			added, err := proxy.LearnModelsFromManifest(ctx, h.db, manifest.Body, now)
 			if err != nil {
 				return 0, nil, err
+			}
+			if h.store.ShouldAutoSyncCodexModels(group.Sample.GetPlanType()) {
+				models, err := codexManifestAllowlist(manifest.Body)
+				if err != nil {
+					return 0, added, err
+				}
+				if _, err := h.saveObservedCodexModels(ctx, group.Sample, observed, models, false); err != nil {
+					return 0, added, err
+				}
 			}
 			return len(proxy.ExtractManifestModelSlugs(manifest.Body)), added, nil
 		})

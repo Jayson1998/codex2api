@@ -48,6 +48,7 @@ import ScheduledConnectionTestsModal from "./ScheduledConnectionTestsModal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
+import { CodeSurface, PixelLoader } from "@/components/ui/beautiful";
 
 async function copyTextToClipboard(text: string) {
   if (window.isSecureContext && navigator.clipboard?.writeText) {
@@ -72,6 +73,11 @@ async function copyTextToClipboard(text: string) {
   } finally {
     document.body.removeChild(textarea);
   }
+}
+
+function openCodeConnectionTestModels(account: AccountRow) {
+  const models = account.models?.length ? account.models : account.opencode_catalog_models;
+  return uniqueTestModels(models?.length ? models : ["glm-5.3", "glm-5", "kimi-k2.5", "minimax-m2.7"], undefined, false);
 }
 
 interface TestEvent {
@@ -148,7 +154,9 @@ export default function TestConnectionModal({
   const isGrokAccount = Boolean(account.grok_api);
   // Kiro 用账号自己的模型目录，测试模型优先取 Kiro 渠道测连设置。
   const isKiroAccount = Boolean(account.kiro_api);
-  const isCodexOAuthAccount = !isClaudeAccount && !isOpenAIResponsesAccount && !isAntigravityAccount && !isKiroAccount;
+  // OpenCode 用账号白名单或同步的模型目录，测试模型优先取 OpenCode 渠道测连设置。
+  const isOpenCodeAccount = Boolean(account.opencode_api);
+  const isCodexOAuthAccount = !isClaudeAccount && !isOpenAIResponsesAccount && !isAntigravityAccount && !isKiroAccount && !isOpenCodeAccount;
   const supportsModelDetector = isCodexOAuthAccount || isClaudeAccount || Boolean(account.openai_responses_api && !account.grok_api);
 
   const modelSelectOptions = useMemo(
@@ -205,6 +213,28 @@ export default function TestConnectionModal({
           const nextModels = uniqueTestModels(kiroModels, pick, false);
           setModelOptions(nextModels);
           setSelectedModel((current) => current || nextModels[0] || "");
+          return;
+        }
+
+        if (isOpenCodeAccount) {
+          let preferred = "";
+          try {
+            const channelSettings = await api.getChannelTestSettings();
+            if (!active) return;
+            preferred = channelSettings.opencode?.test_model ?? "";
+            setTestContent(channelSettings.opencode?.test_content || channelSettings.default_test_content || "hi");
+          } catch {
+            /* 渠道测试设置读不到就按目录自动选 */
+          }
+          if (!active) return;
+          const ocModels = openCodeConnectionTestModels(account);
+          const pick =
+            ocModels.find((item) => item.toLowerCase() === preferred.toLowerCase()) ??
+            ocModels.find((item) => item.toLowerCase() === "glm-5.3") ??
+            ocModels[0];
+          const nextModels = uniqueTestModels(ocModels, pick, false);
+          setModelOptions(nextModels);
+          setSelectedModel((current) => nextModels.includes(current) ? current : nextModels[0] || "");
           return;
         }
 
@@ -303,6 +333,10 @@ export default function TestConnectionModal({
           const fallbackModels = uniqueTestModels(account.models ?? [], undefined, false);
           setModelOptions(fallbackModels);
           setSelectedModel((current) => current || fallbackModels[0] || "");
+        } else if (isOpenCodeAccount) {
+          const fallbackModels = openCodeConnectionTestModels(account);
+          setModelOptions(fallbackModels);
+          setSelectedModel((current) => fallbackModels.includes(current) ? current : fallbackModels[0] || "");
         } else if (isOpenAIResponsesAccount) {
           const accountModels = (account.models ?? []).filter(
             isConnectionTestModel,
@@ -335,7 +369,7 @@ export default function TestConnectionModal({
     return () => {
       active = false;
     };
-  }, [account.antigravity_quota, account.claude_api, account.grok_models, account.model_mapping, account.models, isAntigravityAccount, isClaudeAccount, isGrokAccount, isKiroAccount, isOpenAIResponsesAccount]);
+  }, [account.antigravity_quota, account.claude_api, account.grok_models, account.model_mapping, account.models, account.opencode_catalog_models, isAntigravityAccount, isClaudeAccount, isGrokAccount, isKiroAccount, isOpenAIResponsesAccount, isOpenCodeAccount]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -723,15 +757,19 @@ export default function TestConnectionModal({
       contentClassName="sm:max-w-[760px]"
     >
       <div className="space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <span
-            className={`flex items-center gap-1.5 text-sm font-semibold ${statusColor}`}
-          >
-            <StatusIcon
-              className={cn("size-4", statusIconSpin && "animate-spin")}
-            />
-            {statusText}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {status === "connecting" || status === "streaming" ? (
+            <PixelLoader mode="orbit" size="sm" label={statusText} showElapsed />
+          ) : (
+            <span
+              className={`flex items-center gap-1.5 text-sm font-semibold ${statusColor}`}
+            >
+              <StatusIcon
+                className={cn("size-4", statusIconSpin && "animate-spin")}
+              />
+              {statusText}
+            </span>
+          )}
           <Select
             className="w-52 max-w-full"
             compact
@@ -761,7 +799,10 @@ export default function TestConnectionModal({
         {diagnostics && (
           <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
             {timingTiles.map((tile) => (
-              <div key={tile.key} className="rounded-md bg-muted/40 px-2.5 py-2">
+              <div
+                key={tile.key}
+                className="rounded-lg border border-border/60 bg-muted/35 px-2.5 py-2 dark:border-white/[0.06] dark:bg-white/[0.03]"
+              >
                 <div className="text-[11px] text-muted-foreground">{tile.label}</div>
                 <div
                   className={cn("mt-0.5 text-sm font-semibold tabular-nums", tile.tone)}
@@ -822,9 +863,7 @@ export default function TestConnectionModal({
             style={{ fontFamily: "var(--font-geist-mono)" }}
           >
             {output.length === 0 && status === "connecting" && (
-              <span className="text-muted-foreground animate-pulse">
-                {t("accounts.sendingTestRequest")}
-              </span>
+              <PixelLoader mode="drive" size="sm" label={t("accounts.sendingTestRequest")} />
             )}
             {output.join("")}
             <div ref={outputEndRef} />
@@ -1032,16 +1071,16 @@ export default function TestConnectionModal({
                       />
                     </button>
                     {rawOpen && (
-                      <div className="border-t border-border/70 px-3 py-2.5">
-                        <p className="mb-2 text-[11px] leading-relaxed text-muted-foreground">
+                      <div className="space-y-2 border-t border-border/70 px-3 py-2.5">
+                        <p className="text-[11px] leading-relaxed text-muted-foreground">
                           {t("accounts.testDiagRawHint")}
                         </p>
-                        <pre
-                          className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-[11px] leading-relaxed"
-                          style={monoStyle}
-                        >
-                          {diagnostics.response_body}
-                        </pre>
+                        <CodeSurface
+                          code={diagnostics.response_body}
+                          title={t("accounts.testDiagRawBody")}
+                          language="RAW"
+                          maxHeightClassName="max-h-64"
+                        />
                       </div>
                     )}
                   </div>

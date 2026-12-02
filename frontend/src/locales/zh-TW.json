@@ -1,13 +1,21 @@
 {
   "status": {
+    "forbidden": "禁止存取",
     "unavailable": "暫不可用"
   },
   "keyUsage": {
+    "windowCostExemption": "實際費用 {{actual}}，其中 {{exempted}} 經管理員重置後不計入此視窗費用限額。歷史帳單保留。",
     "views": {
       "accounts": "帳號用量"
     }
   },
   "keyUsageAccounts": {
+    "usageSampled": "用量取樣時間",
+    "reauthReloadPending": "授權已儲存，但帳號尚未重新載入。請重新整理帳號清單，不要重複提交回呼。",
+    "reauthorize": "重新授權",
+    "keyRequests": "此 Key 請求數",
+    "keyCost": "此 Key 費用",
+    "lastActive": "最近使用",
     "group": "群組",
     "allGroups": "全部群組",
     "ungrouped": "未分組",
@@ -322,9 +330,51 @@
       }
     }
   },
+  "systemUpdate": {
+    "title": "系統更新",
+    "description": "檢查版本、查看發佈說明並執行線上更新",
+    "application": "應用套件更新",
+    "currentVersionLabel": "目前版本",
+    "latestVersionLabel": "最新版本",
+    "buildLabel": "建置",
+    "deploymentLabel": "部署",
+    "platformLabel": "平台",
+    "publishedAtLabel": "發佈日期",
+    "channelLabel": "通道",
+    "releasePage": "發佈頁",
+    "releaseNotes": "發佈說明",
+    "emptyReleaseNotes": "暫無發佈說明，可前往發佈頁查看完整變更紀錄。",
+    "channelStable": "Stable",
+    "releaseSource": "GitHub Releases",
+    "status": {
+      "available": "有可用更新",
+      "checking": "檢查中…",
+      "warning": "警告",
+      "notChecked": "未檢查"
+    },
+    "buildTypes": {
+      "release": "正式建置",
+      "dev": "開發建置",
+      "custom": "自訂建置"
+    },
+    "deploymentModes": {
+      "docker": "Docker",
+      "binary": "二進位"
+    },
+    "actions": {
+      "check": "檢查更新"
+    },
+    "feedback": {
+      "available": "發現可用更新 {{version}}",
+      "upToDate": "目前已是最新版本",
+      "checkFailed": "檢查更新失敗，請稍後重試"
+    }
+  },
   "common": {
     "frontendBuildVersion": "前端建置：{{version}}",
     "versionMismatch": "前端資源與服務版本不一致，建議重新建置前端後再編譯程式。",
+    "versionCustomBuild": "自訂建置",
+    "versionCustomBuildHint": "目前建置無法與上游發佈版本比較，尚未判定需要更新。請透過原建置部署流程升級，以保留自訂功能。",
     "success": "成功",
     "autoRefresh": "自動重新整理",
     "autoRefreshOff": "關閉自動重新整理",
@@ -382,6 +432,24 @@
     "notProbed": "未驗證"
   },
   "apiKeys": {
+    "quotaUsageRatio": "用量比例",
+    "editTabPermissions": "自助權限",
+    "unsavedChanges": "有未儲存修改",
+    "channelFilterAll": "全部渠道",
+    "policyCompactOff": "Prompt 關",
+    "policyCompactLocal": "僅本地",
+    "policyCompactBound": "NewAPI",
+    "policyCompactSigned": "簽名校驗",
+    "portalsActiveLabel": "已開啟入口",
+    "tabPortals": "鑑權與入口",
+    "resetQuotaDesc": "將累計已用額度及 5 小時/7 天用量歸零，並從現在開始新的固定 7 天週期。歷史總用量、30 天計費用量和用量日誌保持不變，此操作無法復原。",
+    "resetAllQuotasDesc": "將全部 {{count}} 個 Key 的累計已用額度及 5 小時/7 天用量歸零，並從現在開始新的固定 7 天週期。歷史總用量、30 天計費用量和用量日誌保持不變，此操作無法復原。",
+    "resetWeeklyQuota": "贈送重置",
+    "resetWeeklyQuotaTitle": "贈送7天重置並免計對應費用？",
+    "resetWeeklyQuotaDesc": "立即重置目前7天週期的費用及Token用量，下次固定重置時間不變；到點仍一次恢復全部週額度。對應實際費用從30天計費用量中扣除，最多免計 {{amount}}。額度上限、累計額度、5小時及其他限制保持不變，歷史帳單保留。此操作無法復原。",
+    "resetWeeklyQuotaConfirm": "重置並免計",
+    "resetWeeklyQuotaSuccess": "7天額度已重置，本次30天費用免計 {{amount}}",
+    "resetWeeklyQuotaFailed": "7天額度重置失敗，可重試同一次操作",
     "promptFilterScopeGlobal": "Prompt：沿用全域檢查",
     "promptFilterScopeLocal": "Prompt：僅本地規則",
     "promptFilterScopeOff": "Prompt：已關閉",
@@ -390,12 +458,16 @@
     "promptFilterIdentityRequired": "NewAPI：要求簽名",
     "promptFilterIdentityUnbound": "NewAPI：未綁定身分（仍執行 Prompt）",
     "limits": {
+      "sectionCostDesc": "5h / 30d 滑動視窗、固定 7d 週期與每日(自然日)美元上限。",
+      "sectionTokensDesc": "5h / 30d 滑動視窗、固定 7d 週期與每日(自然日)Token 上限。",
+      "dailyHint": "每日限額在伺服器零點恢復；7d 從 Key 建立或一般重置時起每 168 小時整體歸零，未使用也照常換週，贈送重置不順延時間；5h/30d 為滑動視窗，用量逐步回落。",
       "upstreamChannelAuto": "自動（依模型路由）",
       "upstreamChannelCodex": "Codex",
       "upstreamChannelGrok": "Grok",
       "upstreamChannelAntigravity": "Antigravity",
       "upstreamChannelClaude": "Claude",
       "upstreamChannelKiro": "Kiro",
+      "upstreamChannelOpenCode": "OpenCode",
       "upstreamChannelAutoTab": "自動",
       "upstreamChannelHint": {
         "auto": "不限渠道：請求依模型路由到 Codex、Grok、Antigravity、Claude 或 Kiro 帳號。",
@@ -403,11 +475,54 @@
         "grok": "此 Key 只調度 Grok 帳號，並使用該渠道的模型目錄。",
         "antigravity": "此 Key 只調度 Google Antigravity 帳號，並使用 Gemini 模型目錄。",
         "claude": "此 Key 只調度 Claude 帳號，並使用 Claude 模型目錄。",
-        "kiro": "此 Key 只調度 Kiro 帳號，並使用 Kiro 模型目錄。"
+        "kiro": "此 Key 只調度 Kiro 帳號，並使用 Kiro 模型目錄。",
+        "opencode": "此 Key 只調度 OpenCode 帳號，並使用 OpenCode 模型目錄。"
       }
     }
   },
   "accounts": {
+    "openCodePicker": {
+      "label": "可用模型",
+      "fetch": "擷取模型清單",
+      "placeholder": "搜尋模型，或輸入自訂模型 ID 後按 Enter",
+      "all": "目前使用目錄中的全部模型",
+      "selected": "僅使用選取的 {{count}} 個模型",
+      "required": "請至少選取一個模型，或使用目錄中的全部模型。",
+      "useAll": "使用目錄中的全部模型",
+      "saveConnection": "連線設定已變更。請先儲存變更，或輸入 API Key 再擷取模型。",
+      "fetched": "上游傳回了 {{count}} 個候選模型"
+    },
+    "batchModels": {
+      "title": "批次設定支援模型",
+      "scope": "目標帳號",
+      "selected": "已勾選的 {{count}} 個帳號",
+      "filtered": "符合目前篩選的全部 {{count}} 個帳號（跨頁）",
+      "action": "操作",
+      "set": "寫入固定允許清單",
+      "sync": "逐一從上游同步並儲存",
+      "clear": "清除帳號允許清單",
+      "setHint": "使用同一份清單取代目標 Codex 帳號的現有清單，並標為手動維護。",
+      "syncHint": "個別取得每個帳號的上游清單。成功時會取代現有清單，包括手動清單；失敗時保留原清單。",
+      "clearHint": "清除手動或上游清單，恢復方案預設規則。開啟自動同步時，下次成功同步可再次寫入清單。",
+      "apply": "套用至 {{count}} 個帳號",
+      "invalid": "請輸入 1 至 200 個完整模型 ID，每行一個或用逗號分隔。",
+      "results": "批次支援模型操作結果",
+      "done": "模型操作完成，成功 {{success}} 個，失敗 {{failed}} 個。",
+      "interrupted": "連線已中斷，未收到完整結果。請確認已處理的帳號。",
+      "saveManual": "儲存為手動允許清單",
+      "syncSaved": "已同步並儲存 {{count}} 個上游模型。",
+      "syncPreview": "已載入 {{count}} 個上游模型。儲存後會套用為手動清單。",
+      "previewHint": "預覽會將上游模型加入草稿。自動同步生效時會儲存最新上游清單，尚未儲存的手動增刪仍保留在草稿中。",
+      "source": {
+        "manual": "目前來源：手動允許清單",
+        "upstream": "目前來源：上游同步",
+        "inherit": "目前來源：方案預設規則"
+      }
+    },
+    "supportedModelsDesc": "在此設定帳號專用的文字模型允許清單。留空時繼承方案預設清單，未設定方案規則時沿用既有調度。",
+    "supportedModelsEmpty": "尚未設定帳號專用模型。",
+    "supportedModelsHintAll": "使用方案預設設定。",
+    "supportedModelsClearSave": "使用方案預設設定",
     "activationTitle": "定時啟用",
     "activationEnabled": "啟用定時測試",
     "activationTimezone": "時區：Asia/Shanghai（北京時間）",
@@ -436,6 +551,7 @@
     "operationUsageRefreshResultsTitle": "用量更新結果",
     "lastTokenRefresh": "最近 Token 續期",
     "tokenRefreshNotice": "授權續期提示",
+    "nextTokenRefreshRetry": "下次自動重試",
     "todayStats": "今日統計",
     "todayStatsHint": "今日(0 點起)經由本閘道的請求數、Token 與成本",
     "largePoolSortDisabled": "後台正在聚合查詢中，請稍後再試",
@@ -592,6 +708,7 @@
     },
     "providerViewClaude": "Claude",
     "providerViewKiro": "Kiro",
+    "providerViewOpenCode": "OpenCode",
     "testProxySuccess": "代理可用",
     "testProxyFailed": "代理測試失敗",
     "proxyPoolEmpty": "代理池為空(可在「代理」頁新增)",
@@ -610,6 +727,38 @@
     "hrefClickHint": "點擊開啟跳轉位址（未設定時開啟 api-base）；Alt/Option+點擊 設定自訂連結"
   },
   "settings": {
+    "codexModelSync": {
+      "title": "自動同步帳號模型",
+      "description": "匯入或重新整理時，將帳號本身的上游模型清單儲存為允許清單。手動清單優先，取得失敗或清單為空時保留原清單。",
+      "scope": "自動同步範圍",
+      "off": "關閉",
+      "free": "僅 Free 方案",
+      "all": "全部 Codex 帳號"
+    },
+    "planModelRules": {
+      "title": "方案預設模型允許清單",
+      "description": "Codex 帳號未設定「支援的模型」時，會使用所屬方案的允許清單。請填寫完整的模型 ID。沒有規則的方案沿用既有的調度方式。",
+      "empty": "尚未設定方案規則。",
+      "plan": "方案識別碼（plan_type）",
+      "models": "允許的模型 ID",
+      "modelsHint": "每行一個，亦可用逗號分隔",
+      "add": "新增方案",
+      "invalidPlan": "請輸入有效的方案識別碼，例如 free 或 plus。",
+      "duplicate": "方案 {{plan}} 重複，請將其模型合併至同一條規則。",
+      "missingModels": "請為 {{plan}} 填寫至少一個模型，或刪除此規則以移除限制。",
+      "invalidModel": "{{plan}} 的模型 ID「{{model}}」無效。請填寫完整模型 ID。",
+      "tooMany": "{{plan}} 最多可設定 200 個模型。"
+    },
+    "quietHours": "巡檢暫停時段（北京時間 UTC+8）",
+    "quietHoursDesc": "在每天指定時段暫停自動 Token 更新、用量探針、封禁恢復探測、定時連線測試及官方用量同步。支援多時段、跨午夜及重疊；包含開始，不包含結束。手動操作、請求觸發的驗證修復及正常呼叫不受影響；已開始的任務允許完成。結束可填 24:00。",
+    "quietHoursEmpty": "未設定暫停時段，全天按巡檢間隔執行。",
+    "quietHoursStart": "開始時間",
+    "quietHoursEnd": "結束時間",
+    "quietHoursAdd": "新增時段",
+    "quietHoursRemove": "移除",
+    "quietHoursSave": "儲存暫停時段",
+    "quietHoursInvalid": "請填寫有效 HH:MM 時間，起止不能相同。全天暫停用 00:00–24:00。",
+    "quietHoursSaveFailed": "儲存失敗，請重試。",
     "schedulerModeReset5hFirst": "5 小時即將重置優先",
     "schedulerModeReset5hFirstDesc": "在相同調度優先級與健康檔位內，優先使用 5 小時窗口最早重置且仍有額度的 Codex 帳號；額度耗盡、限流、無權限或併發已滿時順延。以已觀測的重置時間為準，過期、未知或不適用的窗口沿用原有調度。不自動啟用帳號、不推算下個週期。保留既有會話綁定；新會話首次選號優先於親和雜湊。週限額與現有安全限制繼續生效。",
     "codexClientVersions": {
@@ -666,6 +815,9 @@
     "autoResetCreditsOnExhaustionDesc": "每 5 分鐘檢查官方 Codex 帳號（含 Business Pro Lite）。僅當上游確認 7d 長窗口（team 等為 30 天月窗）達到 100%，且有可用重置次數時消耗一次，無需等待券臨期；5h 窗口用盡不會觸發。預設關閉；開啟後立即檢查。",
     "codexOAuthKeepalive": "惰性模式下保持 Codex 授權",
     "codexOAuthKeepaliveDesc": "開啟後，惰性模式仍會為即將到期的 Codex Token 續期，包括額度冷卻中的帳號；不會解除冷卻或發送生成請求。預設關閉。",
+    "claudeOAuthKeepalive": "惰性模式下保持 Claude 授權",
+    "claudeOAuthKeepaliveDesc": "開啟後，惰性模式仍會為具有效 RT 且臨期（到期前 30 分鐘內）的 Claude OAuth 帳號自動續期，包括額度冷卻中的帳號；跳過 API Key、Setup Token、人工停用和已失效帳號，不會解除冷卻或發送探測請求。預設關閉。",
+    "quietHoursKeepaliveNotice": "目前已設定背景靜默時段：靜默時段優先級高於 OAuth 保活，靜默期間會暫停 Codex/Claude 背景續期；若靜默時長涵蓋 Claude AT 有效期，AT 將在靜默結束後或首次請求時按需續期。",
     "codexTelemetry": "用戶端遙測（實驗性）",
     "codexTelemetryDesc": "使用所選用戶端身分傳送模擬的 Codex 分析事件與 OTLP 指標。事件為合成，並非來自真實工具呼叫。預設關閉；可用 CODEX_TELEMETRY_ENABLED=false 在部署層強制關閉。",
     "codexTelemetryTiming": "遙測計時探針（臨時）",
@@ -824,10 +976,13 @@
     "claudeMaxToolSchemaBytesDesc": "0 表示不設閘道 Schema 上限；請求體仍受系統大小與上游限制。",
     "nav": {
       "kiro": "Kiro",
-      "kiroDesc": "Kiro 上游網域、本地用量模擬與連通性測試"
+      "kiroDesc": "Kiro 上游網域、本地用量模擬與連通性測試",
+      "opencode": "OpenCode",
+      "opencodeDesc": "OpenCode Go / Zen 渠道連通性測試與預設探測參數"
     },
     "channelTest": {
-      "kiroDesc": "Kiro 帳號頁「測試連線」與批次測試預設使用的探測模型與測活內容。模型留空時依帳號目錄自動選擇（優先 haiku）。"
+      "kiroDesc": "Kiro 帳號頁「測試連線」與批次測試預設使用的探測模型與測活內容。模型留空時依帳號目錄自動選擇（優先 haiku）。",
+      "opencodeDesc": "OpenCode 帳號頁「測試連線」與批次測試預設使用的探測模型與測活內容。模型留空時依帳號目錄自動選擇。"
     },
     "kiro": {
       "title": "Kiro 渠道",
@@ -842,6 +997,286 @@
     }
   },
   "promptFilter": {
+    "requests": {
+      "conversations": {
+        "lastActivity": "最近活動",
+        "rounds": "輪數",
+        "roundsCount": "共 {{count}} 輪",
+        "view": "查看會話",
+        "title": "請求會話",
+        "timeline": "按時間順序查看每一輪請求。",
+        "earlier": "載入更早的輪次",
+        "round": "第 {{number}} 輪"
+      },
+      "replay": {
+        "taskNumber": "任務 #{{id}}",
+        "commentary": "執行進度",
+        "title": "任務回放",
+        "timeline": "按一次使用者傳送回放原文、執行過程和最終答覆。",
+        "requestColumn": "請求數",
+        "requestsCount": "共 {{count}} 筆請求",
+        "modelCallsCount": "共 {{count}} 次模型呼叫",
+        "earlier": "載入較早的任務",
+        "contextCompaction": "上下文壓縮",
+        "contextResume": "從摘要繼續執行",
+        "beforeModelCalls": "本任務模型呼叫前",
+        "rawRequests": "逐筆查看原始請求",
+        "earlierRequests": "載入較早的請求",
+        "retry": "重試",
+        "user": "使用者傳送了什麼",
+        "userMissing": "未記錄使用者傳送內容",
+        "expandText": "展開全文",
+        "collapseText": "收合",
+        "fullTextUnavailable": "完整原文未保留。",
+        "expandExecution": "展開執行過程",
+        "collapseExecution": "收合執行過程",
+        "execution": "執行過程",
+        "activity": "Codex 做了什麼",
+        "tools": "工具",
+        "toolsMissing": "未觀察到呼叫",
+        "loadedSkills": "已載入 Skills",
+        "skillDetails": "請求記錄中的 Skill 正文",
+        "skillSourceChoice": "選擇正文來源",
+        "skillDownload": "下載",
+        "skillNoMarkdown": "未記錄 Skill 正文",
+        "skillPartialMarkdown": "僅保留了部分正文，無法下載完整的 SKILL.md",
+        "skillInvalidName": "記錄中的 Skill 名稱無法用作下載檔名",
+        "executionSteps": "執行步驟",
+        "clientExecutionSteps": "用戶端執行步驟",
+        "expandSteps": "展開其餘 {{count}} 項",
+        "collapseSteps": "收合其餘步驟",
+        "readSkillStep": "讀取 Skill",
+        "stepSkill": "已載入 · {{name}}",
+        "usedSkills": "實際使用",
+        "useEvidenceMissing": "未找到可核對的證據",
+        "stepSkillUse": "實際使用 · {{name}}",
+        "stepLoadEvidence": "載入依據",
+        "stepUseEvidence": "使用依據",
+        "skillHelperExecution": "工具回執確認該 Skill 目錄下的指令碼執行成功。",
+        "skillUseCommand": "執行命令",
+        "skillUseReceipt": "回執摘錄",
+        "stepReceipt": "回執 #{{id}}",
+        "stepEvidence": "證據 #{{id}}",
+        "gatewaySteps": "閘道請求與工具細節",
+        "requestStep": "模型請求",
+        "stepResponse": "對應的模型回應",
+        "stepToolOnly": "此步驟只請求了工具呼叫。",
+        "delegationResult": "內部委派結果",
+        "delegationSource": "來源會話 {{id}}",
+        "stepResponsePreviewTruncated": "可在請求詳情中查看其餘已記錄內容",
+        "requestDetails": "檢視請求 #{{id}}",
+        "stepsTruncated": "此處顯示部分步驟，可繼續核對原始請求。",
+        "reply": "使用者看到的最終答覆",
+        "replyMissing": "答覆未記錄",
+        "partialReply": "結束前已記錄的內容",
+        "timeMissing": "整輪用時未記錄",
+        "redacted": "客戶端記錄已去識別。",
+        "time": {
+          "client": "整輪用時 {{duration}}",
+          "gateway": "閘道觀測區間 {{duration}}"
+        },
+        "duration": {
+          "hours": "{{count}} 小時",
+          "minutes": "{{count}} 分鐘",
+          "seconds": "{{count}} 秒",
+          "milliseconds": "{{count}} 毫秒"
+        },
+        "source": {
+          "client": "客戶端記錄",
+          "gateway": "閘道擷取的最終答覆",
+          "gatewayResponse": "閘道記錄"
+        },
+        "status": {
+          "pending": "進行中",
+          "observed": "已觀察到",
+          "loaded": "已載入",
+          "completed": "已完成",
+          "interrupted": "已中斷",
+          "failed": "失敗",
+          "unobserved": "最終答覆未記錄"
+        }
+      },
+      "readable": {
+        "image": "圖片",
+        "yes": "是",
+        "no": "否",
+        "nested": "更深層的結構化內容",
+        "toolCall": "工具呼叫",
+        "toolResult": "工具結果",
+        "opaque": "編碼的會話上下文",
+        "context": "其他請求欄位",
+        "roles": {
+          "user": "使用者",
+          "assistant": "助理",
+          "developer": "開發者",
+          "system": "系統",
+          "model": "模型"
+        },
+        "types": {
+          "reasoning": "推理上下文",
+          "encrypted_content": "推理上下文",
+          "compaction": "壓縮後的會話上下文",
+          "context_compaction": "壓縮後的會話上下文"
+        },
+        "tools": {
+          "exec": "執行工具",
+          "exec_command": "執行指令",
+          "write_stdin": "讀取終端",
+          "apply_patch": "修改檔案"
+        },
+        "fields": {
+          "model": "模型",
+          "instructions": "指令",
+          "system": "系統指令",
+          "input": "輸入",
+          "messages": "訊息",
+          "contents": "會話內容",
+          "prompt": "提示詞",
+          "tools": "工具定義",
+          "tool_choice": "工具選擇",
+          "stream": "串流回應",
+          "store": "儲存到上游",
+          "client_metadata": "客戶端資訊",
+          "previous_response_id": "上一個回應",
+          "output": "輸出",
+          "input_params": "輸入參數",
+          "cmd": "指令",
+          "wall_time_seconds": "耗時",
+          "exit_code": "退出碼",
+          "status": "狀態",
+          "timeout": "逾時",
+          "workdir": "工作目錄",
+          "image": "圖片",
+          "image_url": "圖片連結",
+          "file_id": "檔案引用",
+          "filename": "檔名",
+          "name": "名稱",
+          "type": "類型",
+          "text": "文字",
+          "content": "內容",
+          "session_id": "會話 ID",
+          "thread_id": "執行緒 ID",
+          "turn_id": "輪次 ID",
+          "request_id": "請求 ID",
+          "arguments": "參數",
+          "reasoning": "推理設定",
+          "result": "執行結果",
+          "conversation_id": "會話識別碼",
+          "systemInstruction": "系統指令",
+          "system_instruction": "系統指令"
+        }
+      },
+      "changes": {
+        "heading": "本輪新增",
+        "received": "本輪收到的內容",
+        "comparison": "與請求 #{{id}} 比對 · {{repeated}} 項重複歷史已收合 · {{newItems}} 項新增或變更的訊息",
+        "empty": "本輪沒有可顯示的新增文字、圖片或工具結果。",
+        "full": "查看完整請求",
+        "historicalImages": "含 {{count}} 張歷史圖片",
+        "text": "新增文字",
+        "context": "變更的請求欄位",
+        "tool_result": "新增工具結果",
+        "tool_call": "新增工具呼叫",
+        "images": "新增圖片",
+        "roles": {
+          "user": "使用者",
+          "assistant": "助理",
+          "developer": "開發者",
+          "system": "系統",
+          "model": "模型"
+        }
+      },
+      "context": {
+        "systemPrompt": "系統提示詞",
+        "developerPrompt": "開發者提示詞",
+        "availableSkills": "可用 Skills",
+        "loadedSkill": "已載入 Skill",
+        "attemptedSkill": "嘗試讀取 Skill",
+        "catalogCount": "{{count}} 項可用"
+      },
+      "roundContext": {
+        "heading": "本輪提示詞與 Skills",
+        "langfuse": "在 Langfuse 中查看",
+        "noSystem": "未見獨立系統欄位",
+        "noLoadedSkill": "未觀察到載入",
+        "sectionCount": "{{count}} 段",
+        "source": "來源：{{source}}",
+        "sourceRound": "證據來自請求 #{{id}}",
+        "evidence": "證據：{{evidence}}",
+        "bodyInContext": "正文見「本輪提示詞與 Skills」。",
+        "states": {
+          "new": "本輪新增",
+          "inherited": "沿用",
+          "received": "本輪收到"
+        },
+        "sources": {
+          "instructions": "instructions 欄位",
+          "system": "system 欄位",
+          "systemInstruction": "systemInstruction 欄位",
+          "system_instruction": "system_instruction 欄位",
+          "system_message": "system 訊息",
+          "developer_message": "developer 訊息",
+          "user_message": "user 訊息",
+          "tool_result": "工具結果",
+          "tool_call": "工具呼叫"
+        },
+        "evidenceKinds": {
+          "injected_body": "請求包含指令正文",
+          "successful_read": "工具結果確認讀取成功",
+          "attempted_read": "工具嘗試讀取",
+          "read_failed": "工具結果顯示讀取失敗",
+          "body_unavailable": "此次回執中未取得可歸屬的 Skill 正文",
+          "truncated_body_unavailable": "回執已截斷，保留內容未包含可歸屬的 Skill 正文"
+        }
+      },
+      "outcome": {
+        "heading": "本輪結果",
+        "reply": "模型回覆",
+        "missingReply": "未記錄模型回覆",
+        "emptyReply": "此回覆沒有文字內容。",
+        "truncated": "記錄已截斷",
+        "resultInRound": "相關工具記錄見請求 #{{id}} 的本輪結果。",
+        "resultSource": "結果由請求 #{{id}} 回傳",
+        "resultImages": "工具結果圖片",
+        "status": {
+          "completed": "已完成",
+          "interrupted": "串流中斷",
+          "failed": "失敗"
+        }
+      },
+      "tab": "請求記錄",
+      "excludeKeys": {
+        "label": "排除 API Key",
+        "description": "勾選的 Key 會停止記錄，既有請求會從重播隱藏。取消勾選並儲存後，從恢復錄製時起重新計數。",
+        "search": "搜尋名稱或 Key ID",
+        "empty": "沒有符合的 API Key。"
+      },
+      "retentionLabel": "保留天數",
+      "retentionOption": "{{days}} 天",
+      "retention": "請求內容保留 {{days}} 天。",
+      "disabled": "請求記錄未開啟。將 CODEX_PROMPT_REQUEST_RECORDING 設為 true 後開始記錄。",
+      "endpoint": "端點",
+      "model": "模型",
+      "result": "結果",
+      "view": "查看請求",
+      "empty": "暫無請求記錄",
+      "previous": "上一頁",
+      "detail": "請求詳情",
+      "detailDescription": "請求文字與隨附圖片",
+      "text": "完整請求文字",
+      "emptyBody": "請求沒有可顯示的正文",
+      "images": "請求圖片",
+      "imageNumber": "圖片 {{number}}",
+      "previewUrl": "預覽連結圖片",
+      "unavailable": "無法預覽此圖片。已保留請求內可見的引用。",
+      "actions": {
+        "received": "已接收",
+        "allow": "放行",
+        "warn": "警告",
+        "block": "攔截",
+        "error": "請求失敗"
+      }
+    },
     "views": {
       "profiles": "風險畫像",
       "intelligence": "CY 學習審核"
@@ -1776,6 +2211,19 @@
     "internalScheduledActivation": "定時啟用",
     "internalScheduledActivationTooltip": "伺服器依目前帳號儲存的計畫傳送的連線測試請求",
     "usageAnalysis": "用量分析",
+    "insightsDeckLabel": "觀測與多維診斷矩陣",
+    "insightsHealthTitle": "請求健康度趨勢",
+    "insightsHealthDesc": "依時間區間拆分成功、4xx 用戶端錯誤與 5xx 服務故障",
+    "insightsDiagnosticsTitle": "多維交叉診斷",
+    "insightsDiagnosticsDesc": "依模型、端點或金鑰橫向對比流量、異常與費用，點擊可快速篩選",
+    "diagnosticsNameCol": "維度項",
+    "insightsPerformanceTitle": "延遲與首字耗時趨勢",
+    "insightsPerformanceDesc": "對比平均總耗時與首字延遲（TTFT）變化",
+    "insightsPeakLatency": "峰值耗時",
+    "insightsCostTitle": "成本效率與快取收益",
+    "insightsCostDesc": "雙帳本費用對比與快取命中率走勢",
+    "insightsCostTabBilling": "雙帳本費用",
+    "insightsCostTabCache": "快取趨勢",
     "modelStatsDesc": "主要模型的請求、Token 與金額分布。",
     "modelStatsScope": "占比依金額排名前 10 的模型計算。",
     "modelSubtotal": "主要模型合計",

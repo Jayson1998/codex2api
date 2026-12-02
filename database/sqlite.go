@@ -242,6 +242,12 @@ func (db *DB) migrateSQLite(ctx context.Context) error {
 			created_at INTEGER NOT NULL,
 			PRIMARY KEY (api_key_id, rule_id, request_id)
 		);`,
+		`CREATE TABLE IF NOT EXISTS api_key_scope_unaudited_usage (
+			api_key_id INTEGER NOT NULL, account_id INTEGER NOT NULL, created_at TIMESTAMP NOT NULL,
+			total_tokens INTEGER NOT NULL, user_billed REAL NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_scope_unaudited_key_time ON api_key_scope_unaudited_usage(api_key_id, created_at);`,
+		`CREATE INDEX IF NOT EXISTS idx_scope_unaudited_time ON api_key_scope_unaudited_usage(created_at);`,
 		`CREATE TABLE IF NOT EXISTS api_key_scope_counters (
 			api_key_id INTEGER NOT NULL,
 			scope_type TEXT NOT NULL,
@@ -667,12 +673,14 @@ func (db *DB) migrateSQLite(ctx context.Context) error {
 		{"system_settings", "usage_probe_concurrency", "INTEGER DEFAULT 16"},
 		{"system_settings", "usage_probe_responses_fallback_enabled", "INTEGER DEFAULT 1"},
 		{"system_settings", "recovery_probe_interval_minutes", "INTEGER DEFAULT 30"},
+		{"system_settings", "background_quiet_hours", "TEXT DEFAULT '[]'"},
 		{"system_settings", "admin_secret", "TEXT DEFAULT ''"},
 		{"system_settings", "auto_clean_full_usage", "INTEGER DEFAULT 0"},
 		{"system_settings", "auto_clean_error", "INTEGER DEFAULT 0"},
 		{"system_settings", "auto_clean_expired", "INTEGER DEFAULT 0"},
 		{"system_settings", "lazy_mode", "INTEGER DEFAULT 0"},
 		{"system_settings", "codex_oauth_keepalive_enabled", "INTEGER DEFAULT 0"},
+		{"system_settings", "claude_oauth_keepalive_enabled", "INTEGER DEFAULT 0"},
 		{"system_settings", "proxy_pool_enabled", "INTEGER DEFAULT 0"},
 		{"system_settings", "fast_scheduler_enabled", "INTEGER DEFAULT 0"},
 		{"system_settings", "scheduler_engine", "TEXT DEFAULT ''"},
@@ -747,6 +755,8 @@ func (db *DB) migrateSQLite(ctx context.Context) error {
 		{"system_settings", "allow_remote_migration", "INTEGER DEFAULT 0"},
 		{"system_settings", "model_mapping", "TEXT DEFAULT '{}'"},
 		{"system_settings", "codex_model_mapping", "TEXT DEFAULT '{}'"},
+		{"system_settings", "codex_plan_model_allowlists", "TEXT NOT NULL DEFAULT '{}'"},
+		{"system_settings", "codex_model_auto_sync_mode", "TEXT NOT NULL DEFAULT 'off'"},
 		{"system_settings", "payload_rules", "TEXT DEFAULT '{}'"},
 		{"system_settings", "reasoning_effort_models", "TEXT DEFAULT '[]'"},
 		{"system_settings", "resin_url", "TEXT DEFAULT ''"},
@@ -1004,10 +1014,12 @@ func (db *DB) getChartAggregationSQLite(ctx context.Context, start, end time.Tim
 		SELECT
 			datetime((CAST(strftime('%s', created_at) AS INTEGER) / ($3 * 60)) * ($3 * 60), 'unixepoch') AS bucket,
 			COUNT(*), COALESCE(AVG(duration_ms), 0),
+			COALESCE(AVG(CASE WHEN first_token_ms > 0 THEN first_token_ms END), 0),
 			COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
 			COALESCE(SUM(reasoning_tokens), 0), COALESCE(SUM(cached_tokens), 0),
 			COALESCE(SUM(CASE WHEN status_code >= 400 AND status_code < 500 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN status_code >= 500 AND status_code < 600 THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN status_code >= 500 AND status_code < 600 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(user_billed), 0), COALESCE(SUM(account_billed), 0)
 		FROM usage_logs
 		WHERE created_at >= $1 AND created_at < $2
 		  AND status_code <> 499
@@ -1028,8 +1040,11 @@ func (db *DB) getChartAggregationSQLite(ctx context.Context, start, end time.Tim
 	result := &ChartAggregation{}
 	for rows.Next() {
 		var point ChartTimelinePoint
-		if err := rows.Scan(&point.Bucket, &point.Requests, &point.AvgLatency, &point.InputTokens,
-			&point.OutputTokens, &point.ReasoningTokens, &point.CachedTokens, &point.Errors4xx, &point.Errors5xx); err != nil {
+		if err := rows.Scan(
+			&point.Bucket, &point.Requests, &point.AvgLatency, &point.AvgFirstTokenMs,
+			&point.InputTokens, &point.OutputTokens, &point.ReasoningTokens, &point.CachedTokens,
+			&point.Errors4xx, &point.Errors5xx, &point.UserBilled, &point.AccountBilled,
+		); err != nil {
 			return nil, err
 		}
 		point.Bucket = strings.Replace(point.Bucket, " ", "T", 1) + "Z"
@@ -1043,7 +1058,13 @@ func (db *DB) getChartAggregationSQLite(ctx context.Context, start, end time.Tim
 		result.Timeline = []ChartTimelinePoint{}
 	}
 
-	modelQuery := `SELECT COALESCE(NULLIF(effective_model, ''), NULLIF(model, ''), 'unknown'), COUNT(*)
+	modelQuery := `SELECT
+		COALESCE(NULLIF(effective_model, ''), NULLIF(model, ''), 'unknown'),
+		COUNT(*),
+		COALESCE(SUM(input_tokens + output_tokens), 0),
+		COALESCE(SUM(CASE WHEN status_code >= 400 AND status_code < 600 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(user_billed), 0),
+		COALESCE(AVG(CASE WHEN first_token_ms > 0 THEN first_token_ms END), 0)
 		FROM usage_logs WHERE created_at >= $1 AND created_at < $2 AND status_code <> 499
 		  AND TRIM(COALESCE(internal_reason, '')) = ''`
 	modelArgs := []interface{}{startArg, endArg}
@@ -1059,7 +1080,7 @@ func (db *DB) getChartAggregationSQLite(ctx context.Context, start, end time.Tim
 	defer modelRows.Close()
 	for modelRows.Next() {
 		var point ChartModelPoint
-		if err := modelRows.Scan(&point.Model, &point.Requests); err != nil {
+		if err := modelRows.Scan(&point.Model, &point.Requests, &point.Tokens, &point.ErrorCount, &point.UserBilled, &point.AvgFirstTokenMs); err != nil {
 			return nil, err
 		}
 		result.Models = append(result.Models, point)

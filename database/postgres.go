@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -502,6 +503,9 @@ func New(driver string, dsn string, schema ...string) (*DB, error) {
 		if err := db.ensurePromptRuleCandidatesTable(ctx); err != nil {
 			return nil, fmt.Errorf("创建提示词规则候选表失败: %w", err)
 		}
+		if err := db.ensurePromptRequestTable(ctx); err != nil {
+			return nil, fmt.Errorf("initialize Prompt request records: %w", err)
+		}
 		if err := db.ensurePromptPolicyIncidentsTable(ctx); err != nil {
 			return nil, fmt.Errorf("创建提示词策略事件表失败: %w", err)
 		}
@@ -512,6 +516,9 @@ func New(driver string, dsn string, schema ...string) (*DB, error) {
 			backgroundTaskCancel()
 			_ = conn.Close()
 			return nil, fmt.Errorf("initialize image asset retention: %w", err)
+		}
+		if err := db.ensureAPIKeyWeeklyResetSchema(ctx); err != nil {
+			return nil, fmt.Errorf("initialize API key weekly resets: %w", err)
 		}
 	}
 	if err := db.ensureProxyRiskScoringTables(ctx); err != nil {
@@ -1408,6 +1415,12 @@ func (db *DB) migrate(ctx context.Context) error {
 		created_at BIGINT NOT NULL,
 		PRIMARY KEY (api_key_id, rule_id, request_id)
 	);
+	CREATE TABLE IF NOT EXISTS api_key_scope_unaudited_usage (
+		api_key_id INTEGER NOT NULL, account_id INTEGER NOT NULL, created_at TIMESTAMPTZ NOT NULL,
+		total_tokens INTEGER NOT NULL, user_billed DOUBLE PRECISION NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_scope_unaudited_key_time ON api_key_scope_unaudited_usage(api_key_id, created_at);
+	CREATE INDEX IF NOT EXISTS idx_scope_unaudited_time ON api_key_scope_unaudited_usage(created_at);
 	CREATE TABLE IF NOT EXISTS api_key_scope_counters (
 		api_key_id BIGINT NOT NULL,
 		scope_type VARCHAR(16) NOT NULL,
@@ -1457,8 +1470,11 @@ func (db *DB) migrate(ctx context.Context) error {
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS auto_clean_expired BOOLEAN DEFAULT FALSE;
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS lazy_mode BOOLEAN DEFAULT FALSE;
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS codex_oauth_keepalive_enabled BOOLEAN DEFAULT FALSE;
+	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS claude_oauth_keepalive_enabled BOOLEAN DEFAULT FALSE;
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS model_mapping TEXT DEFAULT '{}';
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS codex_model_mapping TEXT DEFAULT '{}';
+	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS codex_plan_model_allowlists TEXT NOT NULL DEFAULT '{}';
+	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS codex_model_auto_sync_mode TEXT NOT NULL DEFAULT 'off';
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS payload_rules TEXT DEFAULT '{}';
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS reasoning_effort_models TEXT DEFAULT '[]';
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS background_refresh_interval_minutes INT DEFAULT 2;
@@ -1466,6 +1482,7 @@ func (db *DB) migrate(ctx context.Context) error {
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS usage_probe_concurrency INT DEFAULT 16;
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS usage_probe_responses_fallback_enabled BOOLEAN DEFAULT TRUE;
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS recovery_probe_interval_minutes INT DEFAULT 30;
+	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS background_quiet_hours TEXT DEFAULT '[]';
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS scheduler_mode VARCHAR(20) DEFAULT 'round_robin';
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS affinity_mode VARCHAR(16) DEFAULT 'bounded';
 	ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS session_affinity_spread BOOLEAN DEFAULT FALSE;
@@ -1856,8 +1873,8 @@ type APIKeyRow struct {
 //   - RPM: 每分钟请求数 (滑动 60s 窗口)。
 //   - RPD: 每天请求数 (滑动 24h 窗口)。
 //   - MaxConcurrency: 同一 API Key 在当前实例内允许的最大并发请求数。
-//   - CostLimit5h / CostLimit7d: 美元成本上限,滑动 5h / 7d 窗口,与账号侧窗口语义一致。
-//   - TokenLimit5h / TokenLimit7d: token 上限,滑动 5h / 7d 窗口。
+//   - CostLimit5h / TokenLimit5h: 美元成本/token 上限,滑动 5h 窗口。
+//   - CostLimit7d / TokenLimit7d: 美元成本/token 上限,创建或普通重置时锚定的固定 7d 周期。
 //   - CostLimitDaily / TokenLimitDaily: 自然日(服务器本地时区,零点清零)上限。与滑动窗口
 //     不同,到点全额恢复;与 scope 维度的 1d(滚动 24h)也刻意区分(issue #460)。
 //   - PlanAllow: 账号套餐白名单(plus/pro/team/...)。非空时该 Key 仅调度命中其一的账号,
@@ -1930,7 +1947,17 @@ const (
 	UpstreamChannelAntigravity = "antigravity"
 	UpstreamChannelClaude      = "claude"
 	UpstreamChannelKiro        = "kiro"
+	UpstreamChannelOpenCode    = "opencode"
 )
+
+// IsValidUpstreamChannel 判断是否为已注册的非空上游渠道标识。
+func IsValidUpstreamChannel(channel string) bool {
+	switch strings.ToLower(strings.TrimSpace(channel)) {
+	case UpstreamChannelCodex, UpstreamChannelGrok, UpstreamChannelAntigravity, UpstreamChannelClaude, UpstreamChannelKiro, UpstreamChannelOpenCode:
+		return true
+	}
+	return false
+}
 
 // ResolveUpstreamChannel 归一 Key 的上游渠道限定；未知值一律视为不限（auto）。
 func (l APIKeyLimits) ResolveUpstreamChannel() string {
@@ -1945,6 +1972,8 @@ func (l APIKeyLimits) ResolveUpstreamChannel() string {
 		return UpstreamChannelClaude
 	case UpstreamChannelKiro:
 		return UpstreamChannelKiro
+	case UpstreamChannelOpenCode:
+		return UpstreamChannelOpenCode
 	}
 	return UpstreamChannelAuto
 }
@@ -1961,9 +1990,11 @@ func accountChannelFilterSQL(channel, upstreamTypeExpr string) string {
 		return ` AND ` + upstreamTypeExpr + ` = 'claude'`
 	case UpstreamChannelKiro:
 		return ` AND ` + upstreamTypeExpr + ` = 'kiro'`
+	case UpstreamChannelOpenCode:
+		return ` AND ` + upstreamTypeExpr + ` = 'opencode'`
 	case UpstreamChannelCodex:
 		// Blank legacy rows and OpenAI Responses relays remain in the Codex view.
-		return ` AND ` + upstreamTypeExpr + ` NOT IN ('grok', 'antigravity', 'claude', 'kiro')`
+		return ` AND ` + upstreamTypeExpr + ` NOT IN ('grok', 'antigravity', 'claude', 'kiro', 'opencode')`
 	default:
 		return ""
 	}
@@ -2317,8 +2348,8 @@ type APIKeyQuotaResetTarget struct {
 	Key string
 }
 
-// ResetAPIKeyQuota clears cumulative usage and records a cutoff that restarts
-// the API key's 5h/7d windows without deleting historical usage logs.
+// ResetAPIKeyQuota clears cumulative usage, restarts the 5h cutoff and anchors
+// a new fixed 7d period, without deleting historical usage logs.
 func (db *DB) ResetAPIKeyQuota(ctx context.Context, id int64) (*APIKeyQuotaResetTarget, error) {
 	db.FlushUsageLogs()
 	target := &APIKeyQuotaResetTarget{}
@@ -2432,6 +2463,7 @@ type SystemSettings struct {
 	AutoCleanExpired                   bool
 	LazyMode                           bool
 	CodexOAuthKeepaliveEnabled         bool
+	ClaudeOAuthKeepaliveEnabled        bool
 	ProxyPoolEnabled                   bool
 	FastSchedulerEnabled               bool
 	SchedulerEngine                    string
@@ -2439,10 +2471,13 @@ type SystemSettings struct {
 	MaxRateLimitRetries                int
 	ContinuousRetryPolicy              string // JSON: database.ContinuousRetryPolicy
 	AllowRemoteMigration               bool
-	ModelMapping                       string // JSON: {"anthropic_model": "codex_model", ...}
-	CodexModelMapping                  string // JSON: {"requested_codex_model": "upstream_codex_model", ...}
-	PayloadRules                       string // JSON: 请求体重写规则（default/override/append/filter 等规则组）
-	ReasoningEffortModels              string // JSON: [{"model":"gpt-5.5","effort":"xhigh"}, ...]
+	ModelMapping                       string              // JSON: {"anthropic_model": "codex_model", ...}
+	CodexModelMapping                  string              // JSON: {"requested_codex_model": "upstream_codex_model", ...}
+	CodexPlanModelAllowlists           map[string][]string // nil preserves the current rules on update; an empty map clears them.
+	CodexModelAutoSyncMode             string              // Empty preserves the current mode on update.
+	PayloadRules                       string              // JSON: 请求体重写规则（default/override/append/filter 等规则组）
+	ReasoningEffortModels              string              // JSON: [{"model":"gpt-5.5","effort":"xhigh"}, ...]
+	BackgroundQuietHours               string
 	BackgroundRefreshIntervalMinutes   int
 	UsageProbeMaxAgeMinutes            int
 	UsageProbeConcurrency              int
@@ -2680,6 +2715,7 @@ func (db *DB) GetSystemSettings(ctx context.Context) (*SystemSettings, error) {
 	// 模板缓存列仍留在表里，读取后丢弃，避免改动既有 SELECT 列序。
 	var ignoredTurnStateTemplateCache bool
 	var ignoredTurnStateAccountMode string
+	var codexPlanModelAllowlists string
 	err := db.conn.QueryRowContext(ctx, `
 		SELECT COALESCE(site_name, 'CodexProxy'), COALESCE(site_logo, ''),
 		       max_concurrency, global_rpm, test_model, COALESCE(test_content, 'hi'), test_concurrency, proxy_url, pg_max_conns, redis_pool_size,
@@ -2799,7 +2835,10 @@ func (db *DB) GetSystemSettings(ctx context.Context) (*SystemSettings, error) {
 		       COALESCE(codex_oauth_keepalive_enabled, false),
 		       COALESCE(codex_telemetry_timing_debug, false),
 		       COALESCE(auto_reset_credits_on_exhaustion_enabled, false),
-		       COALESCE(codex_ws_downstream_keepalive_slots, 8)
+		       COALESCE(codex_ws_downstream_keepalive_slots, 8),
+		       COALESCE(background_quiet_hours, '[]'),
+		       COALESCE(claude_oauth_keepalive_enabled, false),
+		       codex_plan_model_allowlists, codex_model_auto_sync_mode
 			FROM system_settings WHERE id = 1
 		`).Scan(
 		&s.SiteName, &s.SiteLogo,
@@ -2888,13 +2927,17 @@ func (db *DB) GetSystemSettings(ctx context.Context) (*SystemSettings, error) {
 		&s.CodexOAuthKeepaliveEnabled,
 		&s.CodexTelemetryTimingDebug,
 		&s.AutoResetCreditsOnExhaustionEnabled,
-		&s.CodexWSDownstreamKeepaliveSlots,
+		&s.CodexWSDownstreamKeepaliveSlots, &s.BackgroundQuietHours, &s.ClaudeOAuthKeepaliveEnabled,
+		&codexPlanModelAllowlists, &s.CodexModelAutoSyncMode,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal([]byte(codexPlanModelAllowlists), &s.CodexPlanModelAllowlists); err != nil {
+		return nil, fmt.Errorf("read Codex plan model allowlists: %w", err)
 	}
 	if err := db.conn.QueryRowContext(ctx, `SELECT COALESCE(codex_synced_desktop_mac_build, ''),
 		COALESCE(codex_synced_desktop_windows_build, ''), COALESCE(codex_synced_vscode_build, '')
@@ -3061,6 +3104,19 @@ func (db *DB) UpdateSystemSettings(ctx context.Context, s *SystemSettings) error
 // updateSystemSettingsWithExecer 执行全局设置 upsert。它不关心调用方是
 // *sql.DB 还是 *sql.Tx，由调用方决定是否与其他写入共享事务。
 func updateSystemSettingsWithExecer(ctx context.Context, execer systemSettingsExecer, s *SystemSettings) error {
+	var codexPlanModelAllowlists *string
+	if s.CodexPlanModelAllowlists != nil {
+		encoded, err := json.Marshal(s.CodexPlanModelAllowlists)
+		if err != nil {
+			return err
+		}
+		rules := string(encoded)
+		codexPlanModelAllowlists = &rules
+	}
+	quietHours, quietErr := NormalizeBackgroundQuietHours(s.BackgroundQuietHours)
+	if quietErr != nil {
+		return quietErr
+	}
 	reasoningEffortModels := strings.TrimSpace(s.ReasoningEffortModels)
 	if reasoningEffortModels == "" {
 		reasoningEffortModels = "[]"
@@ -3166,9 +3222,9 @@ func updateSystemSettingsWithExecer(ctx context.Context, execer systemSettingsEx
 					codex_oauth_keepalive_enabled,
 					codex_telemetry_timing_debug,
 					auto_reset_credits_on_exhaustion_enabled,
-					codex_ws_downstream_keepalive_slots
+					codex_ws_downstream_keepalive_slots, background_quiet_hours, claude_oauth_keepalive_enabled, codex_plan_model_allowlists, codex_model_auto_sync_mode
 					)
-						VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79, $80, $81, $82, $83, $84, $85, $86, $87, $88, $89, $90, $91, $92, $93, $94, $95, $96, $97, $98, $99, $100, $101, $102, $103, $104, $105, $106, $107, $108, $109, $110, $111, $112, $113, $114, $115, $116, $117, $118, $119, $120, $121, $122, $123, $124, $125, $126, $127, $130)
+						VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79, $80, $81, $82, $83, $84, $85, $86, $87, $88, $89, $90, $91, $92, $93, $94, $95, $96, $97, $98, $99, $100, $101, $102, $103, $104, $105, $106, $107, $108, $109, $110, $111, $112, $113, $114, $115, $116, $117, $118, $119, $120, $121, $122, $123, $124, $125, $126, $127, $130, $131, $132, COALESCE($133, '{}'), COALESCE(NULLIF($134, ''), 'off'))
 				ON CONFLICT (id) DO UPDATE SET
 				site_name               = EXCLUDED.site_name,
 				site_logo               = EXCLUDED.site_logo,
@@ -3294,7 +3350,11 @@ func updateSystemSettingsWithExecer(ctx context.Context, execer systemSettingsEx
 					codex_oauth_keepalive_enabled = EXCLUDED.codex_oauth_keepalive_enabled,
 					codex_telemetry_timing_debug = EXCLUDED.codex_telemetry_timing_debug,
 					auto_reset_credits_on_exhaustion_enabled = EXCLUDED.auto_reset_credits_on_exhaustion_enabled,
-					codex_ws_downstream_keepalive_slots = EXCLUDED.codex_ws_downstream_keepalive_slots
+					codex_ws_downstream_keepalive_slots = EXCLUDED.codex_ws_downstream_keepalive_slots,
+					background_quiet_hours = EXCLUDED.background_quiet_hours,
+					claude_oauth_keepalive_enabled = EXCLUDED.claude_oauth_keepalive_enabled,
+					codex_plan_model_allowlists = COALESCE($133, system_settings.codex_plan_model_allowlists),
+					codex_model_auto_sync_mode = COALESCE(NULLIF($134, ''), system_settings.codex_model_auto_sync_mode)
 			`, NormalizeSiteName(s.SiteName), strings.TrimSpace(s.SiteLogo),
 		s.MaxConcurrency, s.GlobalRPM, s.TestModel, testContent, s.TestConcurrency, s.ProxyURL, s.PgMaxConns, s.RedisPoolSize,
 		s.AutoCleanUnauthorized, s.AutoCleanRateLimited, s.AdminSecret, s.AutoCleanFullUsage, s.ProxyPoolEnabled,
@@ -3352,7 +3412,7 @@ func updateSystemSettingsWithExecer(ctx context.Context, execer systemSettingsEx
 		s.CodexTelemetryTimingDebug,
 		s.AutoResetCreditsOnExhaustionEnabled,
 		s.PreservePromptFilterCustomPatterns,
-		s.PreservePromptFilterReviewAPIKey, NormalizeCodexWSDownstreamKeepaliveSlots(s.CodexWSDownstreamKeepaliveSlots))
+		s.PreservePromptFilterReviewAPIKey, NormalizeCodexWSDownstreamKeepaliveSlots(s.CodexWSDownstreamKeepaliveSlots), quietHours, s.ClaudeOAuthKeepaliveEnabled, codexPlanModelAllowlists, s.CodexModelAutoSyncMode)
 	return err
 }
 
@@ -3637,6 +3697,12 @@ func (db *DB) DeleteAPIKey(ctx context.Context, id int64) error {
 		}
 		// scope 累计计数器没有外键约束，删 Key 时顺带清掉，避免留下永远不会再被读到的孤行。
 		if _, err := tx.ExecContext(ctx, `DELETE FROM api_key_scope_counters WHERE api_key_id = $1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM api_key_weekly_reset_usage WHERE api_key_id = $1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM api_key_weekly_resets WHERE api_key_id = $1`, id); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -4496,7 +4562,8 @@ func (db *DB) InsertUsageLog(ctx context.Context, log *UsageLogInput) error {
 
 	// User image fees are independent of upstream token cost.
 	userBilled := UsageLogUserBilledCost(log)
-	if !storeUsageLog && (log.APIKeyID <= 0 || userBilled <= 0 || log.StatusCode == 499) {
+	// Account-scoped request and token limits also count zero-cost events.
+	if !storeUsageLog && (log.APIKeyID <= 0 || (log.AccountID <= 0 && userBilled <= 0) || log.StatusCode == 499) {
 		return nil
 	}
 
@@ -5021,6 +5088,9 @@ func (db *DB) insertSQLiteUsageLogBatch(ctx context.Context, batch []usageLogEnt
 		}
 	}
 
+	if err := db.recordUnauditedScopeUsage(ctx, tx, batch); err != nil {
+		return fmt.Errorf("record unaudited scope usage: %w", err)
+	}
 	if err := db.applyAPIKeyScopeCountersWithExec(ctx, tx, batch); err != nil {
 		return fmt.Errorf("更新 scope 累计额度: %w", err)
 	}
@@ -5073,6 +5143,9 @@ func (db *DB) batchInsertLogs(ctx context.Context, batch []usageLogEntry) error 
 			return err
 		}
 		insertedIDs = append(insertedIDs, ids...)
+	}
+	if err := db.recordUnauditedScopeUsage(ctx, tx, batch); err != nil {
+		return fmt.Errorf("record unaudited scope usage: %w", err)
 	}
 	if err := db.applyAPIKeyScopeCountersWithExec(ctx, tx, batch); err != nil {
 		return fmt.Errorf("更新 scope 累计额度: %w", err)
@@ -5637,7 +5710,8 @@ func (db *DB) populateUsageBreakdownStats(ctx context.Context, stats *UsageStats
 				COALESCE(NULLIF(u.effective_model, ''), NULLIF(u.model, ''), 'unknown') AS model_name,
 				COALESCE(NULLIF(u.inbound_endpoint, ''), NULLIF(u.endpoint, ''), 'unknown') AS endpoint_name,
 				COALESCE(u.api_key_id, 0) AS api_key_id,
-				COALESCE(NULLIF(u.api_key_name, ''), NULLIF(u.api_key_masked, ''), 'unknown') AS api_key_label,
+				CASE WHEN u.api_key_id > 0 THEN '' ELSE
+					COALESCE(NULLIF(u.api_key_name, ''), NULLIF(u.api_key_masked, ''), 'unknown') END AS api_key_label,
 				COUNT(*) AS requests,
 				COALESCE(SUM(u.total_tokens), 0) AS tokens,
 				COALESCE(SUM(u.input_tokens), 0) AS input_tokens,
@@ -5670,7 +5744,8 @@ func (db *DB) populateUsageBreakdownStats(ctx context.Context, stats *UsageStats
 				COALESCE(NULLIF(u.effective_model, ''), NULLIF(u.model, ''), 'unknown'),
 				COALESCE(NULLIF(u.inbound_endpoint, ''), NULLIF(u.endpoint, ''), 'unknown'),
 				u.api_key_id,
-				COALESCE(NULLIF(u.api_key_name, ''), NULLIF(u.api_key_masked, ''), 'unknown'),
+				CASE WHEN u.api_key_id > 0 THEN '' ELSE
+					COALESCE(NULLIF(u.api_key_name, ''), NULLIF(u.api_key_masked, ''), 'unknown') END,
 				`+sumBigint("u.requests")+`,
 				`+sumBigint("u.total_tokens")+`,
 				`+sumBigint("u.input_tokens")+`,
@@ -5709,6 +5784,21 @@ func (db *DB) populateUsageBreakdownStats(ctx context.Context, stats *UsageStats
 		}
 		return a.Endpoint < b.Endpoint
 	})
+	var keyIDs []int64
+	for key := range apiKeys {
+		if key.id > 0 {
+			keyIDs = append(keyIDs, key.id)
+		}
+	}
+	metadata, err := db.usageAPIKeyMetadata(ctx, keyIDs)
+	if err != nil {
+		return err
+	}
+	for key, item := range apiKeys {
+		if key.id > 0 {
+			item.Label = metadata[key.id].label()
+		}
+	}
 	stats.APIKeyStats = topUsageStats(apiKeys, 8, func(a, b *UsageAPIKeyStat) bool {
 		if a.Requests != b.Requests {
 			return a.Requests > b.Requests
@@ -5805,18 +5895,25 @@ type ChartTimelinePoint struct {
 	Bucket          string  `json:"bucket"`
 	Requests        int64   `json:"requests"`
 	AvgLatency      float64 `json:"avg_latency"`
+	AvgFirstTokenMs float64 `json:"avg_first_token_ms"`
 	InputTokens     int64   `json:"input_tokens"`
 	OutputTokens    int64   `json:"output_tokens"`
 	ReasoningTokens int64   `json:"reasoning_tokens"`
 	CachedTokens    int64   `json:"cached_tokens"`
 	Errors4xx       int64   `json:"errors_4xx"`
 	Errors5xx       int64   `json:"errors_5xx"`
+	UserBilled      float64 `json:"user_billed"`
+	AccountBilled   float64 `json:"account_billed"`
 }
 
 // ChartModelPoint 模型排行聚合点
 type ChartModelPoint struct {
-	Model    string `json:"model"`
-	Requests int64  `json:"requests"`
+	Model           string  `json:"model"`
+	Requests        int64   `json:"requests"`
+	Tokens          int64   `json:"tokens,omitempty"`
+	ErrorCount      int64   `json:"error_count,omitempty"`
+	UserBilled      float64 `json:"user_billed,omitempty"`
+	AvgFirstTokenMs float64 `json:"avg_first_token_ms,omitempty"`
 }
 
 // ChartAggregation 仪表盘图表聚合结果
@@ -5925,7 +6022,8 @@ func (db *DB) GetChartAggregation(ctx context.Context, start, end time.Time, buc
 		SELECT
 			TO_TIMESTAMP(FLOOR(EXTRACT(EPOCH FROM created_at) / ($3 * 60)) * ($3 * 60)) AS bucket,
 			COALESCE(NULLIF(effective_model, ''), NULLIF(model, ''), 'unknown') AS model_name,
-			duration_ms, input_tokens, output_tokens, reasoning_tokens, cached_tokens, status_code
+			duration_ms, first_token_ms, input_tokens, output_tokens, reasoning_tokens, cached_tokens, status_code,
+			user_billed, account_billed
 		FROM usage_logs
 		WHERE created_at >= $1 AND created_at < $2
 		  AND status_code <> 499
@@ -5939,12 +6037,15 @@ func (db *DB) GetChartAggregation(ctx context.Context, start, end time.Time, buc
 		END AS row_key,
 		COUNT(*) AS requests,
 		COALESCE(AVG(duration_ms), 0) AS avg_latency,
+		COALESCE(AVG(CASE WHEN first_token_ms > 0 THEN first_token_ms END), 0) AS avg_first_token_ms,
 		COALESCE(SUM(input_tokens), 0) AS input_tokens,
 		COALESCE(SUM(output_tokens), 0) AS output_tokens,
 		COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
 		COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
 		COALESCE(SUM(CASE WHEN status_code >= 400 AND status_code < 500 THEN 1 ELSE 0 END), 0) AS errors_4xx,
-		COALESCE(SUM(CASE WHEN status_code >= 500 AND status_code < 600 THEN 1 ELSE 0 END), 0) AS errors_5xx
+		COALESCE(SUM(CASE WHEN status_code >= 500 AND status_code < 600 THEN 1 ELSE 0 END), 0) AS errors_5xx,
+		COALESCE(SUM(user_billed), 0) AS user_billed,
+		COALESCE(SUM(account_billed), 0) AS account_billed
 	FROM filtered
 	GROUP BY GROUPING SETS ((bucket), (model_name))
 	ORDER BY GROUPING(bucket), bucket, requests DESC, row_key`
@@ -5962,19 +6063,31 @@ func (db *DB) GetChartAggregation(ctx context.Context, start, end time.Time, buc
 	for rows.Next() {
 		var rowKind, rowKey string
 		var requests int64
-		var avgLatency float64
+		var avgLatency, avgFirstTokenMs, userBilled, accountBilled float64
 		var inputTokens, outputTokens, reasoningTokens, cachedTokens, errors4xx, errors5xx int64
-		if err := rows.Scan(&rowKind, &rowKey, &requests, &avgLatency, &inputTokens, &outputTokens, &reasoningTokens, &cachedTokens, &errors4xx, &errors5xx); err != nil {
+		if err := rows.Scan(
+			&rowKind, &rowKey, &requests, &avgLatency, &avgFirstTokenMs,
+			&inputTokens, &outputTokens, &reasoningTokens, &cachedTokens,
+			&errors4xx, &errors5xx, &userBilled, &accountBilled,
+		); err != nil {
 			return nil, err
 		}
 		if rowKind == "model" {
-			result.Models = append(result.Models, ChartModelPoint{Model: rowKey, Requests: requests})
+			result.Models = append(result.Models, ChartModelPoint{
+				Model:           rowKey,
+				Requests:        requests,
+				Tokens:          inputTokens + outputTokens,
+				ErrorCount:      errors4xx + errors5xx,
+				UserBilled:      userBilled,
+				AvgFirstTokenMs: avgFirstTokenMs,
+			})
 			continue
 		}
 		result.Timeline = append(result.Timeline, ChartTimelinePoint{
-			Bucket: rowKey, Requests: requests, AvgLatency: avgLatency,
+			Bucket: rowKey, Requests: requests, AvgLatency: avgLatency, AvgFirstTokenMs: avgFirstTokenMs,
 			InputTokens: inputTokens, OutputTokens: outputTokens, ReasoningTokens: reasoningTokens,
 			CachedTokens: cachedTokens, Errors4xx: errors4xx, Errors5xx: errors5xx,
+			UserBilled: userBilled, AccountBilled: accountBilled,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -6041,14 +6154,10 @@ func (db *DB) GetAccountUsageStats(ctx context.Context, accountID int64, days in
 	}
 	defer rows.Close()
 
-	type accountUsageKey struct {
-		ID     int64
-		Name   string
-		Masked string
-	}
 	dayStats := make(map[string]*AccountUsageDayStat)
 	modelStats := make(map[string]*AccountModelStat)
-	keyStats := make(map[accountUsageKey]*AccountKeyStat)
+	keyStats := make(map[usageAPIKeyIdentity]*AccountKeyStat)
+	var keyIDs []int64
 	durations := make([]int64, 0, 1024)
 	var cacheHitRequests, durationSamples int64
 	var durationMsSum, firstTokenMsSum float64
@@ -6139,11 +6248,17 @@ func (db *DB) GetAccountUsageStats(ctx context.Context, accountID int64, days in
 		modelStat.AccountBilled += accountBilled
 		modelStat.UserBilled += userBilled
 
-		key := accountUsageKey{ID: apiKeyID, Name: apiKeyName, Masked: apiKeyMasked}
+		key := usageAPIKeyIdentity{id: apiKeyID}
+		if apiKeyID <= 0 {
+			key.name, key.masked = apiKeyName, apiKeyMasked
+		}
 		keyStat := keyStats[key]
 		if keyStat == nil {
-			keyStat = &AccountKeyStat{APIKeyID: apiKeyID, APIKeyName: apiKeyName, APIKeyMasked: apiKeyMasked}
+			keyStat = &AccountKeyStat{APIKeyID: key.id, APIKeyName: key.name, APIKeyMasked: key.masked}
 			keyStats[key] = keyStat
+			if apiKeyID > 0 {
+				keyIDs = append(keyIDs, apiKeyID)
+			}
 		}
 		keyStat.Requests++
 		keyStat.Tokens += totalTokens
@@ -6178,7 +6293,15 @@ func (db *DB) GetAccountUsageStats(ctx context.Context, accountID int64, days in
 		}
 		return result.Models[i].Requests > result.Models[j].Requests
 	})
+	metadata, err := db.usageAPIKeyMetadata(ctx, keyIDs)
+	if err != nil {
+		return nil, err
+	}
 	for _, item := range keyStats {
+		if item.APIKeyID > 0 {
+			key := metadata[item.APIKeyID]
+			item.APIKeyName, item.APIKeyMasked = key.name, key.masked
+		}
 		result.ByAPIKey = append(result.ByAPIKey, *item)
 	}
 	sort.Slice(result.ByAPIKey, func(i, j int) bool {
@@ -6877,6 +7000,11 @@ func (db *DB) ClearUsageLogs(ctx context.Context) error {
 		rollup.FirstTokenMsSum, rollup.FirstTokenSamples, rollup.TotalAccountBilled, rollup.TotalUserBilled); err != nil {
 		return fmt.Errorf("快照统计基线失败: %w", err)
 	}
+	// Log IDs can be reused after clearing. Remove reset snapshots atomically;
+	// retain operation headers so retries cannot reset newly arriving usage.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM api_key_weekly_reset_usage`); err != nil {
+		return err
+	}
 	if db.isSQLite() {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM usage_logs`); err != nil {
 			return err
@@ -6885,6 +7013,9 @@ func (db *DB) ClearUsageLogs(ctx context.Context) error {
 			return err
 		}
 	} else if _, err = tx.ExecContext(ctx, `TRUNCATE TABLE usage_logs RESTART IDENTITY`); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM api_key_scope_unaudited_usage`); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM usage_stats_rollup WHERE channel <> ''`); err != nil {
@@ -8281,6 +8412,17 @@ func (db *DB) UpdateOpenAIResponsesAccount(ctx context.Context, id int64, name s
 }
 
 func (db *DB) UpdateOAuthAccountCredentials(ctx context.Context, id int64, credentials map[string]interface{}, proxyURL string) error {
+	return db.updateOAuthAccountCredentials(ctx, id, credentials, proxyURL, nil)
+}
+
+// UpdateScopedOAuthCredentials refuses to overwrite a changed authorization snapshot.
+func (db *DB) UpdateScopedOAuthCredentials(ctx context.Context, expected *AccountRow, credentials map[string]interface{}) error {
+	return db.withSQLiteWriteLock(ctx, func() error {
+		return db.updateOAuthAccountCredentials(ctx, expected.ID, credentials, expected.ProxyURL, expected)
+	})
+}
+
+func (db *DB) updateOAuthAccountCredentials(ctx context.Context, id int64, credentials map[string]interface{}, proxyURL string, expected *AccountRow) error {
 	tx, err := db.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -8288,24 +8430,55 @@ func (db *DB) UpdateOAuthAccountCredentials(ctx context.Context, id int64, crede
 	defer tx.Rollback()
 
 	selectQuery := `SELECT credentials FROM accounts WHERE id = $1 AND status <> 'deleted' AND COALESCE(error_message, '') <> 'deleted'`
+	args := []interface{}{id}
+	if expected != nil {
+		selectQuery += ` AND platform = $2 AND type = $3 AND COALESCE(proxy_url,'') = $4 AND credential_generation = $5`
+		args = append(args, expected.Platform, expected.Type, expected.ProxyURL, expected.CredentialGeneration)
+	}
 	if !db.isSQLite() {
 		selectQuery += ` FOR UPDATE`
 	}
 
 	var currentRaw interface{}
-	if err := tx.QueryRowContext(ctx, selectQuery, id).Scan(&currentRaw); err != nil {
+	if err := tx.QueryRowContext(ctx, selectQuery, args...).Scan(&currentRaw); err != nil {
 		return err
 	}
 
-	merged := mergeCredentialMaps(decodeCredentials(currentRaw), credentials)
+	current := decodeCredentials(currentRaw)
+	if expected != nil {
+		// Fence grant replacement and scoped authorization/routing changes, not
+		// expiry updates or usage probes. A rotation of the actual tokens is
+		// a competing write, including a rotation by a background refresher.
+		for _, k := range []string{"refresh_token", "access_token", "id_token", "user_id", "workspace_id", "account_id", "upstream_type", "allowed_api_key_ids", "plan_type", "custom_headers"} {
+			if !reflect.DeepEqual(current[k], expected.Credentials[k]) {
+				return sql.ErrNoRows
+			}
+		}
+	}
+	merged := mergeCredentialMaps(current, credentials)
 	credJSON, err := json.Marshal(encryptSensitiveCredentials(merged))
 	if err != nil {
 		return fmt.Errorf("序列化 credentials 失败: %w", err)
 	}
 
-	updateQuery := `UPDATE accounts SET credentials = $1, proxy_url = $2, platform = 'openai', type = 'oauth', updated_at = CURRENT_TIMESTAMP WHERE id = $3`
+	credParam := "$1"
 	if !db.isSQLite() {
-		updateQuery = `UPDATE accounts SET credentials = $1::jsonb, proxy_url = $2, platform = 'openai', type = 'oauth', updated_at = CURRENT_TIMESTAMP WHERE id = $3`
+		credParam += "::jsonb"
+	}
+	generationUpdate := ""
+	if expected != nil {
+		generationUpdate = ", credential_generation = credential_generation + 1"
+	}
+	updateQuery := `UPDATE accounts SET credentials = ` + credParam + generationUpdate + `, proxy_url = $2, platform = 'openai', type = 'oauth', updated_at = CURRENT_TIMESTAMP WHERE id = $3`
+	// Recover only an existing authentication error under the same row lock.
+	// A public action must not revive a deleted account or undo rate limiting.
+	if expected != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET status='active', error_message='',
+			cooldown_reason=CASE WHEN cooldown_reason='unauthorized' THEN '' ELSE cooldown_reason END,
+			cooldown_until=CASE WHEN cooldown_reason='unauthorized' THEN NULL ELSE cooldown_until END
+			WHERE id=$1 AND (status='error' OR cooldown_reason='unauthorized')`, id); err != nil {
+			return err
+		}
 	}
 	res, err := tx.ExecContext(ctx, updateQuery, credJSON, proxyURL, id)
 	if err != nil {
@@ -8698,6 +8871,15 @@ func (db *DB) SetCooldownWithError(ctx context.Context, id int64, reason string,
 	return db.withSQLiteWriteLock(ctx, func() error {
 		query := `UPDATE accounts SET cooldown_reason = $1, cooldown_until = $2, error_message = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4`
 		_, err := db.conn.ExecContext(ctx, query, reason, until, errorMsg, id)
+		return err
+	})
+}
+
+// ReplaceErrorWithCooldown publishes a pending error clear and the current
+// cooldown in one write. Ordinary cooldown updates must not clear terminal errors.
+func (db *DB) ReplaceErrorWithCooldown(ctx context.Context, id int64, reason string, until time.Time, errorMsg string) error {
+	return db.withSQLiteWriteLock(ctx, func() error {
+		_, err := db.conn.ExecContext(ctx, `UPDATE accounts SET status = 'active', cooldown_reason = $1, cooldown_until = $2, error_message = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4 AND status IN ('active','error') AND COALESCE(error_message,'') <> 'deleted'`, reason, until, errorMsg, id)
 		return err
 	})
 }

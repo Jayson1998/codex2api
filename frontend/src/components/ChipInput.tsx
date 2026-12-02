@@ -19,6 +19,7 @@ export interface ChipInputProps {
   /** Pre-defined options for select-from-list mode */
   options?: string[]
   placeholder?: string
+  emptyMeansAll?: boolean
   disabled?: boolean
   /**
    * Max chips shown in the trigger before "+N".
@@ -85,6 +86,7 @@ export default function ChipInput({
   onChange,
   options,
   placeholder = '',
+  emptyMeansAll = true,
   disabled = false,
   maxVisible,
   className = '',
@@ -155,8 +157,7 @@ export default function ChipInput({
   useEffect(() => {
     if (!showDropdown) return
 
-    // Bubble phase only — option handlers use onPointerDown in the target phase
-    // so selection commits before this outside-dismiss runs.
+    // The portaled options count as inside, even though they are outside the trigger.
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (!target) return
@@ -380,8 +381,8 @@ export default function ChipInput({
                       ? `已选 ${value.length} · 还可选 ${availableOptions.length}（可多选）`
                       : `${value.length} selected · ${availableOptions.length} left · multi-select`
                     : isZh
-                      ? `可选 ${availableOptions.length} 项 · 可多选 · 留空 = 全部`
-                      : `${availableOptions.length} options · multi-select · empty = all`}
+                      ? `可选 ${availableOptions.length} 项 · 可多选${emptyMeansAll ? ' · 留空 = 全部' : ''}`
+                      : `${availableOptions.length} options · multi-select${emptyMeansAll ? ' · empty = all' : ''}`}
               </span>
             </div>
             <div
@@ -426,13 +427,8 @@ export default function ChipInput({
                             : 'text-foreground hover:bg-accent/70 hover:text-accent-foreground',
                         )}
                         onMouseEnter={() => setHighlightIndex(index)}
-                        // pointerdown 在 target 阶段 commit，早于 document 的 outside dismiss，
-                        // 避免 portal 场景下菜单先被关掉、click 永远收不到。
-                        onPointerDown={(event) => {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          selectOption(opt)
-                        }}
+                        // Keep input focus on mouse clicks without selecting during a swipe.
+                        onMouseDown={(event) => event.preventDefault()}
                         onClick={(event) => {
                           event.preventDefault()
                           event.stopPropagation()
@@ -454,11 +450,7 @@ export default function ChipInput({
                 <button
                   type="button"
                   className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-primary transition-colors hover:bg-primary/10"
-                  onPointerDown={(event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    addChip(draft)
-                  }}
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
                     event.preventDefault()
                     event.stopPropagation()

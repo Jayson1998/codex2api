@@ -140,6 +140,12 @@ Antigravity 渠道的首绑 / Fresh 选号默认启用加权避险：候选账�
 |------|------|--------|------|
 | `ANTIGRAVITY_BALANCED_AFFINITY` | 否 | `true` | 加权避险开关。取 `0` / `false` / `off` / `none` / `no`（大小写不敏感）时关闭，回退为原有 round-robin；其它值按开启处理。进程启动时读取一次，改动需重启生效。冷却正确性修复不受该开关影响、始终生效：public / wire 冷却写入（Gemini 配额耗尽时追加 family 键）、共享 wire / family 冷却不被更短事件缩短、跨实例冷却过滤（Antigravity 候选查三键） |
 
+### OpenCode 上游配置
+
+| 变量 | 必填 | 默认值 | 说明 |
+|------|------|--------|------|
+| `OPENCODE_USER_AGENT_VERSION` | 否 | `1.19.6` | OpenCode 上游请求（模型同步、Go 用量查询与代理转发）默认发送的 `User-Agent: opencode/<version>` 版本号，用于通过 Cloudflare WAF 校验；若账号自定义请求头中显式配置了 `User-Agent`，以账号配置为准 |
+
 ### 数据库配置
 
 #### PostgreSQL 模式
@@ -249,6 +255,37 @@ API Key 启用多个 RPM/RPD/费用/Token 窗口时，Redis 会通过一次 `MGE
 ## 系统设置（数据库）
 
 系统设置存储在数据库的 `SystemSettings` 表中，可通过管理后台 `/admin/settings` 实时修改。
+
+### Codex 套餐默认模型白名单
+
+在「系统设置 → Codex → 模型」中，可按套餐设置允许调度的文本模型。模型 ID 按完整名称匹配，忽略大小写。套餐名对应账号的 `plan_type`，例如 `pro`、`prolite`、`promax` 可以分别配置。
+
+账号的「支持模型」有值时优先使用该账号的名单，留空时继承当前套餐的名单。套餐尚未识别或未配置规则时，沿用原有调度行为。保存套餐规则后，已有账号和新加入的账号都能使用，账号升级或降级后也会跟随当前套餐。客户端模型列表按该 Key 可用的账号展示模型，各渠道原有的鉴权、模型限制和独立的生图能力继续生效。
+
+### 自动同步与批量设置 Codex 账号的支持模型
+
+在「系统设置 → Codex → 模型」选择自动同步范围，默认关闭。「仅 Free」要求账号已识别为 `free`，「全部」适用于可读取 Codex 上游清单的账号。在适用账号导入预热、刷新凭据或从上游同步时，网关使用该账号自己的凭据获取模型清单，把成功取得的非空清单保存到账号的「支持模型」。之后调度和模型列表使用这份名单。关闭开关会停止后续自动写入。
+
+导入预热和凭据刷新在后台同步模型。取得清单前，账号沿用当时生效的名单或套餐规则。自动同步会替换上一次从上游保存的名单，包括移除上游已撤下的模型。已有的手工名单会保留，升级前保存的非空名单也按手工名单处理。上游请求失败或清单为空时保留已有设置。要立即处理一批已有账号，可以在 Codex 账号列表按套餐筛选或勾选账号后使用批量操作。
+
+模型管理页的全渠道刷新仍按套餐抽样，只有实际拉取清单的样本账号可以自动更新。要为某一套餐的每个账号保存各自的上游名单，请在账号列表选择按筛选结果批量同步。
+
+- **批量设置支持模型**将同一份手工名单写入目标账号。清空名单可恢复套餐继承，符合自动同步范围的账号在下一次成功同步后会重新得到上游名单。
+- **批量从上游同步并保存**逐个获取账号自身的模型清单，成功时替换原名单，包括手工名单。此操作也可在自动同步关闭时使用。范围可选已勾选的账号或当前筛选条件下的全部账号，结果逐号显示。
+
+### Codex Responses 请求的默认国家码
+
+Codex 默认按客户端请求转发顶层 `request_country`。如果部署需要为省略该字段的请求指定国家，可在管理后台「请求体重写 → JSON」的 `default` 数组中添加规则。下面是尚未配置规则时的完整示例，已有规则时只需追加数组中的条目。
+
+```json
+{
+  "default": [
+    { "params": { "request_country": "JP" } }
+  ]
+}
+```
+
+保存后，省略字段的请求会带上 `"request_country": "JP"`。客户端显式发送的 `null` 或其他国家码优先于这条默认规则。示例适用于普通 Codex Responses 的 HTTP 和 WebSocket 出站。生图、内部探测、独立的 `/v1/responses/compact` 和 Responses 中转账号会跳过这套规则。
 
 ### Codex 生图设置
 
@@ -362,7 +399,9 @@ Codex 瞬时账号限流按 `15s → 30s → 60s → 120s → 240s → 300s` 退
 
 启用后，类别、精确 HTTP 状态码或精确上游错误代码任一命中即可持续重试；`http_4xx`、403、404、上下文错误以及“全部 `response.failed`”等宽泛或确定性故障需要管理员显式选择，501 则已由默认的 `http_5xx` 类别覆盖。普通自选模式不会把未选中的 `invalid_request` 或结构化安全策略拒绝自动升级为无限重试。
 
-`catch_all` 是默认关闭的超级模式。开启后不再依赖已知类别或错误码清单；除明确的上游 `cyber_policy` 外，任何真实上游 HTTP、传输、流读取、`error`、`response.failed` 或未知失败都会进入持续重试，包括永久额度、余额、鉴权、无效请求和其他结构化安全策略错误。明确的上游 `cyber_policy` 始终终止当前请求，不换号、不重放。文本推理只接受上游 HTTP `200` 及协议正常终态；其他状态、失败终态及无终态 EOF 都会丢弃整次尝试并继续。管理界面的超级开关会在一次保存中同时设置 `enabled=true` 和 `catch_all=true`；关闭总开关会同步清除 `catch_all`，避免隐藏启用。
+`catch_all` 是默认关闭的超级模式。开启后不再依赖已知类别或错误码清单；除明确的上游 `cyber_policy` 和已识别的无效输入图片终态外，任何真实上游 HTTP、传输、流读取、`error`、`response.failed` 或未知失败都会进入持续重试，包括永久额度、余额、鉴权、无效请求和其他结构化安全策略错误。明确的上游 `cyber_policy` 始终终止当前请求，不换号、不重放。文本推理只接受上游 HTTP `200` 及协议正常终态；其他状态、失败终态及无终态 EOF 都会丢弃整次尝试并继续。管理界面的超级开关会在一次保存中同时设置 `enabled=true` 和 `catch_all=true`；关闭总开关会同步清除 `catch_all`，避免隐藏启用。
+
+无效输入图片终态只匹配结构化 `invalid_request_error` / `invalid_value` / `param=input`，且消息为 `The image data you provided does not represent a valid image.`（可带 `Please check your input and try again.`）。HTTP、流内错误和 Images 均停止重试，即使显式选择400、该错误码或超级模式也不例外。其他 `invalid_value`、通用400和瞬态错误沿用既有策略；网关不会删除或修复请求里的图片。
 
 持续重试会把每次流式上游尝试完整暂存；失败整次丢弃，正常终态才一次性回放。目标端点等待上游响应头、读取响应体或流数据时保持下游连接：Responses、Chat Completions 和 Images 在首个保活周期到达时建立 SSE 200 并发送 `: keepalive` 注释，Messages 发送 Anthropic 原生 `event: ping`；Responses、Realtime 与 Live Sideband WebSocket 使用 Ping 控制帧。原生 Grok SSE 仍保留上游帧格式并允许插入保活帧。心跳提交 SSE 后，随后的上游错误会使用协议错误事件，不再改变 HTTP 200。非流式 JSON（包括 relay/native Responses、compact、Grok 图片和 Alpha Search，但不包括 Codex/GPT Images）使用标准 HTTP `102 Processing` 信息响应，不提交最终状态或 JSON；Cloudflare 收到 102 后仍要求在 125 秒内收到最终响应，因此它只能延长等待，不是无限期保活。`max_duration_seconds` 设置无限预算的墙钟时间上限（默认 600 秒，范围 1 到 900 秒），从请求第一次进入无限重试时开始，后续尝试不会重置。期限到达会立即取消上游并返回最近一次真实上游失败；仅在尚无失败可返回时使用 `504 upstream_timeout`。普通自选模式不会无限重试未选中的结构化安全策略拒绝；`catch_all` 可覆盖其他拒绝，但不能覆盖明确的上游 `cyber_policy` 或本地重试期限。
 
@@ -698,9 +737,17 @@ curl -H "X-Admin-Key: your-secret" http://localhost:8080/api/admin/ops/overview
 - `REDIS_ADDR is empty` - Redis 模式下未配置 Redis 地址
 - `DATABASE_PATH is empty` - SQLite 模式下未配置数据路径
 
-### 惰性模式下的 Codex 授权保活
+### 惰性模式下的 OAuth 授权保活（Codex / Claude）
 
 管理设置 `codex_oauth_keepalive_enabled`（默认 `false`）允许惰性模式单独运行 Codex Token 续期。它使用现有 `background_refresh_interval_minutes` 巡检间隔和 AT 到期前 5 分钟的阈值，不改变额度冷却、不启用生成探针，也不影响 Claude、Grok 或 Antigravity 的刷新策略。普通模式本来就运行 Codex 续期，不依赖此开关。
+
+管理设置 `claude_oauth_keepalive_enabled`（默认 `false`）允许惰性模式单独维护 Claude OAuth 账号授权：
+
+- 仅对带有有效 Refresh Token 的 Claude OAuth 账号执行，自动跳过 API Key、Setup Token、人工停用（禁用调度）以及已确认永久失效的账号。
+- 复用现有 `background_refresh_interval_minutes` 巡检间隔，在 AT 到期前 30 分钟内触发续期，并在 5h/7d 限流冷却期间保留原有冷却状态不变，不触发用量/恢复/生成探针，也不影响 Codex、Grok、Antigravity 或 Kiro。
+- 复用跨实例共享 OAuth 刷新租约与不可取消落库重试，避免后台保活与请求触发的按需刷新并发消费同一 RT。
+- 区分可重试的网络/限流/5xx 错误（指数退避并尊重 429 `Retry-After`，不误标封禁）与明确的永久 OAuth 失败（如 `invalid_grant`），账号详情页展示脱敏后的最近续期时间、提示与下次自动重试时间。
+- 后台静默时段（`background_quiet_hours`）优先级高于 OAuth 保活：静默期间会暂停 Codex/Claude 后台续期；若静默时长覆盖 Claude AT 有效期，AT 会在静默结束后或首次业务请求时按需续期。
 
 Codex 刷新新增 `codex_oauth_refresh_attempts` 保护表，启动时自动创建，兼容 PostgreSQL 与 SQLite。表内只保存旧 RT 的 SHA-256 指纹、刷新操作 ID 和开始时间，不保存明文 Token。成功保存全部相关凭据后删除记录；结果不确定的记录保留，防止跨实例或重启后重复消费旧 RT。已有凭据无需重新导入；已经失效的授权需重新登录恢复。
 

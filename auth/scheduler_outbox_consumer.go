@@ -325,14 +325,10 @@ func (s *Store) applySchedulerOutboxEvent(ctx context.Context, event database.Sc
 	case database.SchedulerEntityProxy:
 		return s.ReloadProxyPool()
 	case database.SchedulerEntitySettings:
-		// Settings are already applied synchronously by the instance handling the
-		// admin request. Cross-instance engine/settings pickup is handled by the
-		// persisted scheduler-engine setting when that field is present; unknown
-		// settings events are safe no-ops for older schemas.
-		engineErr := s.reloadSchedulerEngineSetting(ctx)
+		settingsErr := s.reloadSchedulerSettings(ctx)
 		// 同一张 system_settings 行上的 antigravity_config 只能经这条路径跨实例生效
 		// （Spec §8.2）。两者互不依赖，任一失败都必须上报但不得吞掉另一个。
-		return errors.Join(engineErr, s.reloadAntigravityConfig(ctx))
+		return errors.Join(settingsErr, s.reloadAntigravityConfig(ctx))
 	default:
 		return nil
 	}
@@ -495,7 +491,10 @@ func (s *Store) applyPersistentAccountSnapshot(dst, src *Account, enabled bool) 
 	dst.UpstreamType = src.UpstreamType
 	dst.BaseURL = src.BaseURL
 	dst.APIKey = src.APIKey
-	dst.Models = cloneStringSlice(src.Models)
+	if src.CredentialGeneration > dst.CredentialGeneration || (src.CredentialGeneration == dst.CredentialGeneration && src.codexModelsRevision >= dst.codexModelsRevision) {
+		dst.Models = cloneStringSlice(src.Models)
+		dst.codexModelsSource, dst.codexModelsRevision = src.codexModelsSource, src.codexModelsRevision
+	}
 	dst.ModelMapping = src.ModelMapping
 	dst.CodexClientMetadataMode = src.CodexClientMetadataMode
 	dst.CodexPassthroughMode = src.CodexPassthroughMode
@@ -778,17 +777,15 @@ func (s *Store) writeBackAntigravityConfig(ctx context.Context, raw string, merg
 	return nil
 }
 
-// reloadSchedulerEngineSetting is completed by the persisted setting layer.
-// Keeping it as a method now makes settings events forward-compatible with a
-// rolling deployment where older replicas do not know the new column yet.
-func (s *Store) reloadSchedulerEngineSetting(ctx context.Context) error {
-	if strings.TrimSpace(os.Getenv("CODEX_SCHEDULER_ENGINE")) != "" {
-		return nil
-	}
-	settings, err := s.db.GetSystemSettings(ctx)
+func (s *Store) reloadSchedulerSettings(ctx context.Context) error {
+	settings, err := s.db.GetSchedulerRuntimeSettings(ctx)
 	if err != nil || settings == nil {
 		return err
 	}
-	s.SetSchedulerEngine(settings.SchedulerEngine)
+	s.SetCodexPlanModelAllowlists(settings.CodexPlanModelAllowlists)
+	s.SetCodexModelAutoSyncMode(settings.CodexModelAutoSyncMode)
+	if strings.TrimSpace(os.Getenv("CODEX_SCHEDULER_ENGINE")) == "" {
+		s.SetSchedulerEngine(settings.SchedulerEngine)
+	}
 	return nil
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import type { SystemUpdateInfo } from '../types'
-import { hasRemoteUpdate, normalizeVersion, resolveBuildVersions, versionLabel } from '../lib/versionCheck'
+import { hasRemoteUpdate, isComparableVersion, normalizeVersion, resolveBuildVersions, versionLabel } from '../lib/versionCheck'
 
 const REMOTE_RELEASE_CACHE_KEY = 'codex2api_latest_release'
 const LEGACY_UPDATE_CACHE_KEY = 'codex2api_latest_version'
@@ -64,35 +64,48 @@ function writeCachedRemoteRelease(remote: RemoteReleaseInfo) {
   }
 }
 
-async function fetchUpdateInfo(forceNetwork = false): Promise<{ remote: RemoteReleaseInfo; info: SystemUpdateInfo | null } | null> {
-  if (!forceNetwork) {
+async function fetchUpdateInfo(
+  forceNetwork = false,
+  forceUpstream = false,
+): Promise<{ remote: RemoteReleaseInfo; info: SystemUpdateInfo | null } | null> {
+  if (!forceNetwork && !forceUpstream) {
     const cached = readCachedRemoteRelease()
     if (cached) return { remote: cached, info: null }
   }
 
   try {
-    const info = await api.getSystemUpdate()
+    const info = await api.getSystemUpdate(forceUpstream ? { force: true } : undefined)
     const remote = remoteReleaseFromInfo(info)
     return { remote, info }
   } catch {
+    if (forceUpstream) return null
     const cached = readCachedRemoteRelease(true)
     return cached ? { remote: cached, info: null } : null
   }
+}
+
+export interface VersionRefreshOptions {
+  includeDev?: boolean
+  forceUpstream?: boolean
 }
 
 export function useVersionCheck(triggerKey?: string) {
   const [updateInfo, setUpdateInfo] = useState<SystemUpdateInfo | null>(null)
   const [latestVersion, setLatestVersion] = useState<string | null>(null)
   const [backendVersion, setBackendVersion] = useState<string | null>(null)
+  const [healthResolved, setHealthResolved] = useState(false)
   const activeRef = useRef(false)
   const healthRequestRef = useRef(0)
   const updateRequestRef = useRef(0)
   const lastTriggerRef = useRef<string | undefined>(undefined)
   const versions = resolveBuildVersions(__APP_VERSION__, backendVersion)
-  const hasUpdate = hasRemoteUpdate(versions.currentVersion, latestVersion)
+  const hasUpdate = healthResolved && hasRemoteUpdate(versions.currentVersion, latestVersion)
+  const isCustomBuild = !isComparableVersion(versions.currentVersion)
 
-  const check = useCallback(async (forceNetwork = false) => {
-    if (__APP_VERSION__ === 'dev' || !activeRef.current) return
+  const check = useCallback(async (forceNetwork = false, options?: VersionRefreshOptions): Promise<SystemUpdateInfo | null> => {
+    const includeDev = Boolean(options?.includeDev)
+    const forceUpstream = Boolean(options?.forceUpstream)
+    if ((!includeDev && __APP_VERSION__ === 'dev') || !activeRef.current) return null
 
     const healthRequest = ++healthRequestRef.current
     const updateRequest = ++updateRequestRef.current
@@ -107,16 +120,19 @@ export function useVersionCheck(triggerKey?: string) {
       }
       if (activeRef.current && healthRequest === healthRequestRef.current) {
         setBackendVersion(runtimeVersion)
+        setHealthResolved(true)
       }
     })()
 
-    const updatePending = (async () => {
-      const result = await fetchUpdateInfo(forceNetwork)
-      if (!activeRef.current || updateRequest !== updateRequestRef.current) return
+    const updatePending = (async (): Promise<SystemUpdateInfo | null> => {
+      const result = await fetchUpdateInfo(forceNetwork, forceUpstream)
+      if (!activeRef.current || updateRequest !== updateRequestRef.current) return null
       if (!result) {
-        setUpdateInfo(null)
-        setLatestVersion(null)
-        return
+        if (!forceUpstream) {
+          setUpdateInfo(null)
+          setLatestVersion(null)
+        }
+        return null
       }
 
       if (result.info) writeCachedRemoteRelease(result.remote)
@@ -129,9 +145,11 @@ export function useVersionCheck(triggerKey?: string) {
         return null
       })
       setLatestVersion(versionLabel(remoteLatestVersion))
+      return result.info
     })()
 
-    await Promise.all([healthPending, updatePending])
+    const [, info] = await Promise.all([healthPending, updatePending])
+    return info
   }, [])
 
   useEffect(() => {
@@ -157,5 +175,5 @@ export function useVersionCheck(triggerKey?: string) {
     void check(true)
   }, [check, triggerKey])
 
-  return { ...versions, hasUpdate, latestVersion, updateInfo, refreshVersion: check }
+  return { ...versions, isCustomBuild, hasUpdate, latestVersion, updateInfo, refreshVersion: check }
 }

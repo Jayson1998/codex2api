@@ -1,6 +1,6 @@
 export type ToastType = 'success' | 'error' | 'warning' | 'info'
 export type ISODateString = string
-export type UpstreamChannel = 'codex' | 'grok' | 'antigravity' | 'claude' | 'kiro'
+export type UpstreamChannel = 'codex' | 'grok' | 'antigravity' | 'claude' | 'kiro' | 'opencode'
 
 export type ChannelMonitorStatus = 'unknown' | 'operational' | 'degraded' | 'failed'
 export type ChannelMonitorBillingStatus = 'unknown' | 'ok' | 'unsupported' | 'failed'
@@ -103,9 +103,55 @@ export interface ChannelTestSettingsResponse {
   antigravity: ChannelTestSettings
   claude: ChannelTestSettings
   kiro: ChannelTestSettings
+  opencode: ChannelTestSettings
   default_test_content: string
   default_test_concurrency: number
-  model_choices?: Partial<Record<'antigravity' | 'claude' | 'kiro', string[]>>
+  model_choices?: Partial<Record<'antigravity' | 'claude' | 'kiro' | 'opencode', string[]>>
+}
+
+export type OpenCodeMode = 'go' | 'zen'
+export type OpenCodeModelPreviewRequest =
+  | { account_id: number }
+  | { api_key: string; mode: OpenCodeMode; base_url?: string; proxy_url?: string; custom_headers?: Record<string, string> }
+export type OpenCodeNativeProtocol = 'chat_completions' | 'anthropic' | 'responses'
+
+export interface OpenCodeProtocolRule {
+  pattern: string
+  protocol: OpenCodeNativeProtocol
+  protocols?: OpenCodeNativeProtocol[]
+}
+
+export interface OpenCodeUsageWindow {
+  status?: string
+  percent: number
+  resets_at?: string
+}
+
+export interface OpenCodeUsageSnapshot {
+  status: 'ok' | 'unauthorized' | 'failed' | string
+  rolling?: OpenCodeUsageWindow
+  weekly?: OpenCodeUsageWindow
+  monthly?: OpenCodeUsageWindow
+  fetched_at?: string
+  last_attempt_at?: string
+  http_status?: number
+  last_error?: string
+}
+
+export interface OpenCodeImportResponse {
+  total: number
+  imported: number
+  duplicates: number
+  failed: number
+  results: Array<{
+    index: number
+    id?: number
+    name?: string
+    mode?: string
+    status: 'imported' | 'duplicate' | 'failed'
+    error?: string
+    warnings?: string[]
+  }>
 }
 
 export interface KiroSettings {
@@ -425,6 +471,9 @@ export interface SubscriptionRefreshResponse {
 export interface AccountRow {
   codex_last_refresh_at?: string
   codex_refresh_error?: string
+  claude_last_refresh_at?: string
+  claude_refresh_error?: string
+  claude_refresh_next_retry_at?: string
   upstream_request_id_header?: string | null
   detail_loaded?: boolean
   id: number
@@ -456,6 +505,13 @@ export interface AccountRow {
   /** Kiro 登录来源：Google / Github / BuilderId / Enterprise 等。 */
   kiro_login_source?: string
   kiro_usage?: KiroUsageSnapshot
+  opencode_api?: boolean
+  /** OpenCode 接入模式：go（订阅）或 zen（按量）。 */
+  opencode_mode?: OpenCodeMode
+  opencode_anthropic_base_url?: string
+  opencode_protocol_rules?: OpenCodeProtocolRule[]
+  opencode_catalog_models?: string[]
+  opencode_usage?: OpenCodeUsageSnapshot
   /** Kiro 套餐标识（按订阅标题归一）：kiro free / pro / pro+ / max / power / student。 */
   kiro_plan?: string
   /** Claude 凭据形态(仅 Claude 账号有值)。 */
@@ -487,6 +543,7 @@ export interface AccountRow {
   base_url?: string
   balance_query_url?: string
   models?: string[]
+  models_source?: 'manual' | 'upstream'
   model_mapping?: string
   codex_client_metadata_mode?: CodexClientMetadataMode
   codex_passthrough_mode?: CodexPassthroughMode
@@ -655,6 +712,8 @@ export interface AccountListSummary {
   setup_token?: number
   /** Kiro 渠道:按 social / idc / external_idp / api_key 计数。 */
   kiro_auth_kinds?: Record<string, number>
+  /** OpenCode 渠道:按 go / zen 模式计数。 */
+  opencode_modes?: Record<string, number>
   /** 健康档为 banned 的账号数（与 health_tier=banned 筛选同口径）。 */
   health_banned?: number
   subscription_unlocked: number
@@ -1918,6 +1977,10 @@ export interface SystemUpdateInfo {
   runtime_os: string
   runtime_arch: string
   mode: string
+  build_type?: 'release' | 'dev' | 'custom' | string
+  deployment_mode?: 'docker' | 'binary' | string
+  release_name?: string
+  release_notes?: string
   release_url?: string
   asset_name?: string
   published_at?: string
@@ -1997,6 +2060,7 @@ export interface OpsOverviewResponse {
     num_gc?: number
   }
   response_cache?: {
+    backend_write_failures?: number
     effective_config: {
       generation: number
       local_max_bytes: number
@@ -2032,6 +2096,48 @@ export interface OpsOverviewResponse {
     chain_owners?: number
     last_config_sync_at: ISODateString | ''
     last_config_sync_error: string
+  }
+  response_cache_writer?: {
+    active_writes: number
+    waiting_writes: number
+    inflight_logical_bytes: number
+    waiting_logical_bytes: number
+    max_active_writes: number
+    max_waiting_writes: number
+    max_logical_bytes: number
+    high_water_active_writes: number
+    high_water_logical_bytes: number
+    queue_rejections: number
+    wait_timeouts: number
+    oversize_active: boolean
+  }
+  request_memory?: {
+    limit_bytes: number
+    used_bytes: number
+    high_water_bytes: number
+    active_reservations: number
+    rejections: number
+  }
+  api_key_auth_cache?: {
+    enabled: boolean
+    shared: boolean
+    entries: number
+    bytes: number
+    max_entries: number
+    max_bytes: number
+    generation: number
+    revision_max_age_ms: number
+    local_hits: number
+    remote_hits: number
+    misses: number
+    negative_hits: number
+    db_loads: number
+    quota_reads: number
+    revision_checks: number
+    invalidations: number
+    errors: number
+    evictions: number
+    oversize_bypasses: number
   }
   runtime: {
     goroutines: number
@@ -2095,6 +2201,10 @@ export interface OpsOverviewResponse {
     stale_conns: number
     pool_size: number
     usage_percent: number
+    wait_count?: number
+    wait_duration_ns?: number
+    timeouts?: number
+    pending_requests?: number
   }
   traffic: {
     qps: number
@@ -2175,6 +2285,8 @@ export interface RuntimeStatusResponse {
   probes: {
     status: RuntimeHealthStatus
     lazy_mode: boolean
+    codex_oauth_keepalive_enabled?: boolean
+    claude_oauth_keepalive_enabled?: boolean
     background_refresh_interval_minutes: number
 	    usage_probe_max_age_minutes: number
 	    usage_probe_concurrency: number
@@ -2246,6 +2358,7 @@ export interface SystemSettings {
   test_model: string
   test_content: string
   test_concurrency: number
+  background_quiet_hours: { start: string; end: string }[]
   background_refresh_interval_minutes: number
 	  usage_probe_max_age_minutes: number
 	  usage_probe_concurrency: number
@@ -2253,6 +2366,7 @@ export interface SystemSettings {
 	  recovery_probe_interval_minutes: number
   lazy_mode: boolean
   codex_oauth_keepalive_enabled: boolean
+  claude_oauth_keepalive_enabled: boolean
   proxy_url?: string
   pg_max_conns: number
   redis_pool_size: number
@@ -2272,6 +2386,8 @@ export interface SystemSettings {
   fast_scheduler_enabled: boolean
   scheduler_engine: 'legacy' | 'shadow' | 'indexed'
   codex_force_websocket: boolean
+  codex_plan_model_allowlists: Record<string, string[]>
+  codex_model_auto_sync_mode: 'off' | 'free' | 'all'
   codex_telemetry_enabled: boolean
   codex_telemetry_timing_debug: boolean
   codex_request_compression: boolean
@@ -3450,6 +3566,8 @@ export interface ModelsResponse {
   claude_models?: string[]
   // Kiro 渠道账号模型目录的并集;渠道选 kiro 时模型下拉用这份
   kiro_models?: string[]
+  // OpenCode 渠道账号模型目录的并集;渠道选 opencode 时模型下拉用这份
+  opencode_models?: string[]
   items?: ModelInfo[]
   last_synced_at?: string
   source_url: string
@@ -3781,17 +3899,24 @@ export interface ChartTimelinePoint {
   bucket: string
   requests: number
   avg_latency: number
+  avg_first_token_ms?: number
   input_tokens: number
   output_tokens: number
   reasoning_tokens: number
   cached_tokens: number
   errors_4xx: number
   errors_5xx: number
+  user_billed?: number
+  account_billed?: number
 }
 
 export interface ChartModelPoint {
   model: string
   requests: number
+  tokens?: number
+  error_count?: number
+  user_billed?: number
+  avg_first_token_ms?: number
 }
 
 export interface ChartAggregation {
@@ -4109,9 +4234,11 @@ export interface PublicAPIKeyWindowUsage {
   requests: number
   tokens: number
   user_billed: number
+  /** Actual cost exempted from the 30-day cost quota by an administrator. */
+  cost_exempted?: number
   /** 窗口内最早一笔用量时间(无用量时缺省)。 */
   oldest_at?: ISODateString
-  /** fixed=自然日固定窗口(reset_at 清零);sliding=滑动窗口(decay_at 开始回落)。 */
+  /** fixed=自然日或7天固定周期(reset_at 清零);sliding=滑动窗口(decay_at 开始回落)。 */
   window_kind: 'fixed' | 'sliding'
   reset_at?: ISODateString
   decay_at?: ISODateString
@@ -4522,4 +4649,190 @@ export interface ScheduledConnectionTestResponse {
   config: ScheduledConnectionTestConfig
   timezone: string
   records: ScheduledConnectionTestRecord[]
+}
+
+export interface PromptRequestRecord {
+  id: number
+  created_at: string
+  endpoint: string
+  transport: 'http' | 'websocket'
+  model: string
+  api_key_name: string
+  action: string
+  status: number
+}
+
+export interface PromptRequestPage {
+  records: PromptRequestRecord[]
+  next_before: number
+  enabled: boolean
+  retention_days: number
+}
+
+export interface PromptRequestConversation extends PromptRequestRecord {
+  rounds: number
+}
+
+export interface PromptRequestKeyRecording {
+  id: number
+  name: string
+  excluded: boolean
+}
+
+export interface PromptRequestConversationPage {
+  groups: PromptRequestConversation[]
+  next_before: number
+  enabled: boolean
+  retention_days: number
+}
+
+export interface PromptRequestRoundPage {
+  rounds: PromptRequestRecord[]
+  total: number
+  next_before: number
+}
+
+export interface PromptRequestImage {
+  index: number
+  label: string
+  source: 'embedded' | 'reference' | 'url'
+  reference?: string
+}
+
+export interface PromptRequestChanges {
+  previous_id: number
+  repeated_items: number
+  new_items: number
+  historical_images: number
+  entries: {
+    kind: 'text' | 'context' | 'tool_result' | 'tool_call'
+    label?: string
+    text: string
+    call_id?: string
+    result_request_id?: number
+  }[]
+  image_indices: number[]
+}
+
+export interface PromptRequestResponse {
+  status: 'completed' | 'interrupted' | 'failed'
+  text: string
+  tool_calls?: { call_id: string; name: string; arguments?: string }[]
+  error?: string
+  truncated?: boolean
+}
+
+export interface PromptRequestToolResult {
+  call_id: string
+  name?: string
+  text: string
+  from_request_id: number
+  arguments?: string
+  images?: PromptRequestImage[]
+}
+
+export interface PromptRequestResult {
+  response?: PromptRequestResponse
+  tool_results?: PromptRequestToolResult[]
+}
+
+export interface PromptRequestContextSection {
+  kind: 'system_prompt' | 'developer_prompt' | 'agents_md' | 'available_skills' | 'loaded_skill' | 'attempted_skill'
+  state: 'new' | 'inherited' | 'received'
+  text?: string
+  name?: string
+  path?: string
+  source?: string
+  evidence?: string
+  skills?: { name: string; path?: string }[]
+  source_request_id?: number
+}
+
+export interface PromptRequestDetail extends PromptRequestRecord {
+  text: string
+  images: PromptRequestImage[]
+  changes?: PromptRequestChanges
+  result?: PromptRequestResult
+  prompt_context?: { sections: PromptRequestContextSection[] }
+  langfuse_trace_url?: string
+}
+
+export type PromptRequestTaskStatus = 'pending' | 'completed' | 'interrupted' | 'failed' | 'unobserved'
+export type PromptRequestTaskSource = 'client' | 'gateway'
+
+export interface PromptRequestTask {
+  id: number
+  started_at: string
+  request_ids: number[]
+  request_count?: number
+  kind?: 'context_compaction' | 'context_resume'
+  user_preview?: string
+  user_text?: string
+  user_text_truncated?: boolean
+  user_request_id?: number
+  user_images?: PromptRequestImage[]
+  final_preview?: string
+  final_preview_truncated?: boolean
+  final_redacted?: boolean
+  final_source?: PromptRequestTaskSource
+  final_status?: PromptRequestTaskStatus
+  duration_ms?: number
+  timing_source?: 'client' | 'gateway_observed'
+  status?: PromptRequestTaskStatus
+}
+
+export interface PromptRequestTaskInternalEvent extends PromptRequestTask {
+  kind: 'context_compaction'
+}
+
+export interface PromptRequestTaskPage {
+  tasks: PromptRequestTask[]
+  internal_events?: PromptRequestTaskInternalEvent[]
+  next_before: number
+  total_requests: number
+}
+
+export interface PromptRequestTaskTool {
+  name?: string
+  call_id?: string
+  arguments?: string
+  result?: string
+  status?: string
+  from_request_id?: number
+  images?: PromptRequestImage[]
+}
+
+export interface PromptRequestTaskSkillUsage {
+  name: string
+  path: string
+  source: 'skill_helper_execution'
+  source_request_id: number
+  command: string
+  evidence: string
+}
+
+export interface PromptRequestTaskStep {
+  request_id: number
+  created_at: string
+  model: string
+  endpoint: string
+  kind?: 'context_compaction' | 'context_resume'
+  action: string
+  status: number
+  commentary?: string
+  response?: { status: string; text?: string; error?: string; truncated?: boolean; tool_only?: boolean }
+  tools: PromptRequestTaskTool[]
+  delegations?: { text: string; source_thread_id: string }[]
+  skills?: { name: string; path?: string; source: string; source_request_id: number }[]
+  skill_usage?: PromptRequestTaskSkillUsage[]
+}
+
+export interface PromptRequestTaskDetail extends PromptRequestTask {
+  user?: { text: string; request_id?: number; images?: PromptRequestImage[]; source?: PromptRequestTaskSource }
+  steps: PromptRequestTaskStep[]
+  steps_truncated?: boolean
+  client_steps?: { name: string; kind: string; status: string; at?: string }[]
+  client_steps_truncated?: boolean
+  skills: PromptRequestContextSection[]
+  final?: { text: string; status: PromptRequestTaskStatus; source: PromptRequestTaskSource; truncated?: boolean; redacted?: boolean }
 }

@@ -54,6 +54,49 @@ func listScopedModelsForTest(t *testing.T, handler *Handler, row *database.APIKe
 	return payload.Data
 }
 
+func TestOpenCodeModelSelectionControlsDiscoveryAndRouting(t *testing.T) {
+	store := auth.NewStore(nil, nil, nil)
+	t.Cleanup(store.Stop)
+	account := &auth.Account{DBID: 1, UpstreamType: auth.UpstreamOpenCode, APIKey: "test-key"}
+	store.AddAccount(account)
+	handler := NewHandler(store, nil, nil, nil)
+	key := &database.APIKeyRow{ID: 1, Limits: database.APIKeyLimits{UpstreamChannel: database.UpstreamChannelOpenCode}}
+	row := &database.AccountRow{ID: account.ID(), Credentials: map[string]any{
+		auth.OpenCodeModeCredentialKey:          auth.OpenCodeModeZen,
+		auth.OpenCodeCatalogModelsCredentialKey: `["glm-5.3","kimi-k3"]`,
+	}}
+
+	for _, tc := range []struct {
+		name     string
+		selected []string
+		visible  []string
+	}{
+		{"selected models", []string{"kimi-k3"}, []string{"kimi-k3"}},
+		{"prefixed selection", []string{"opencode-go/kimi-k3"}, []string{"kimi-k3"}},
+		{"automatic catalog", []string{}, []string{"glm-5.3", "kimi-k3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row.Credentials["models"] = tc.selected
+			if !store.ApplyOpenCodeAccountRow(row) {
+				t.Fatal("could not apply model selection")
+			}
+			models := listScopedModelsForTest(t, handler, key)
+			got := make([]string, 0, len(models))
+			for _, model := range models {
+				got = append(got, model.ID)
+			}
+			if !slices.Equal(got, tc.visible) {
+				t.Fatalf("/v1/models returned %v, want %v", got, tc.visible)
+			}
+			for _, model := range []string{"glm-5.3", "kimi-k3", "other"} {
+				if got := accountFilterForResponsesModel("opencode/"+model, false)(account); got != slices.Contains(tc.visible, model) {
+					t.Errorf("routing eligibility for %s = %v", model, got)
+				}
+			}
+		})
+	}
+}
+
 func TestScopedModelsAppliesKeyAccountAndHardGrokGates(t *testing.T) {
 	store := auth.NewStore(nil, nil, &database.SystemSettings{MaxConcurrency: 2})
 	allowed := &auth.Account{DBID: 1, UpstreamType: auth.UpstreamGrok, APIKey: "xai-1", Models: []string{"grok-allowed"}, GroupIDs: []int64{10}}
@@ -192,8 +235,8 @@ func TestScopedCodexManifestAccountHonorsGrokOnlyChannel(t *testing.T) {
 	store.AddAccount(&auth.Account{DBID: 2, UpstreamType: auth.UpstreamGrok, APIKey: "xai"})
 	handler := NewHandler(store, nil, nil, nil)
 	row := &database.APIKeyRow{ID: 11, Limits: database.APIKeyLimits{UpstreamChannel: database.UpstreamChannelGrok}}
-	if account := handler.scopedCodexManifestAccount(row); account != nil {
-		t.Fatalf("grok-only key selected codex manifest account %d", account.DBID)
+	if accounts := handler.scopedCodexManifestAccounts(row, false); len(accounts) != 0 {
+		t.Fatalf("grok-only key selected %d codex manifest accounts", len(accounts))
 	}
 }
 
@@ -211,7 +254,7 @@ func TestScopedModelRecordsDoesNotNeedDatabase(t *testing.T) {
 	store := auth.NewStore(nil, nil, &database.SystemSettings{MaxConcurrency: 1})
 	store.AddAccount(&auth.Account{DBID: 1, UpstreamType: auth.UpstreamGrok, APIKey: "xai"})
 	handler := NewHandler(store, nil, nil, nil)
-	if got := handler.scopedModelRecords(context.Background(), &database.APIKeyRow{ID: 1}); len(got) == 0 {
+	if got := handler.scopedModelRecords(context.Background(), &database.APIKeyRow{ID: 1}, nil); len(got) == 0 {
 		t.Fatal("conservative Grok defaults missing")
 	}
 }

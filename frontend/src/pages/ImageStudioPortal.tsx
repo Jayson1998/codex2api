@@ -1,22 +1,42 @@
 import { formatImageStudioQuota } from '../lib/imageStudioQuota'
-import { IMAGE_MODELS, imageQualityOptions, normalizeImageQualityForModel } from '../lib/imageStudioModels'
+import {
+  IMAGE_STYLE_PRESETS,
+  aspectFromSize,
+  imageQualityOptions,
+  normalizeImageQualityForModel,
+  sizeForAspect,
+} from '../lib/imageStudioModels'
+import {
+  assetResolution,
+  blobToDataURL,
+  copyImageBlobToClipboard,
+  extractImageFilesFromClipboard,
+  imageAssetFormat,
+  resolveAssetAspectRatio,
+} from '../lib/imageStudioMedia'
+import {
+  selectImageAssets,
+  selectImageJobs,
+  type ImageOrientation,
+} from '../lib/imageStudioCollections'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowRight,
   ArrowUpRight,
-  Check,
   ChevronDown,
   Clock3,
+  Columns3,
   Copy,
   Download,
   Expand,
   Eye,
   EyeOff,
-  FolderOpen,
+  Grid2X2,
   History,
   Image as ImageIcon,
+  ImagePlus,
   Images,
   KeyRound,
   Languages,
@@ -26,6 +46,7 @@ import {
   LogOut,
   Pencil,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -33,43 +54,39 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api'
-import { DEFAULT_SITE_LOGO, useBranding } from '../branding'
+import { useBranding } from '../branding'
 import Pagination from '../components/Pagination'
 import type { CreateImageJobPayload, ImageAsset, ImageGenerationJob, ImageStudioQuota } from '../types'
 import { getErrorMessage } from '../utils/error'
-import { formatBeijingTime } from '../utils/time'
+import { formatBeijingTime, formatRelativeTime } from '../utils/time'
 import { CinematicThemeSwitcher } from '@/components/ui/cinematic-theme-switcher'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { SegmentedPillGroup } from '@/components/ui/segmented-pill-group'
+import { GlideMenu, PixelLoader, ShimmerText, ValuePill } from '@/components/ui/beautiful'
 import { StudioArtwork, type StudioScene } from '@/components/image-studio/StudioArtwork'
 import { PortalQuota } from '@/components/image-studio/PortalQuota'
+import { ModelTierSelector } from '@/components/image-studio/ModelTierSelector'
+import { AspectRatioGrid } from '@/components/image-studio/AspectRatioGrid'
+import { StylePresetGrid } from '@/components/image-studio/StylePresetGrid'
+import { ReferenceImagePanel } from '@/components/image-studio/ReferenceImagePanel'
+import { GalleryReferencePickerDialog } from '@/components/image-studio/GalleryReferencePickerDialog'
+import { StudioStageCanvas } from '@/components/image-studio/StudioStageCanvas'
+import { StudioFilmstrip } from '@/components/image-studio/StudioFilmstrip'
+import { EnhancedLightboxDialog } from '@/components/image-studio/EnhancedLightboxDialog'
+import { StudioCollectionSearch } from '@/components/image-studio/StudioCollectionChrome'
+import '../components/image-studio/studio-shared.css'
 import './image-studio-portal.css'
+import './image-studio-collections.css'
 
 const STORAGE_KEY = 'codex2api_image_studio_api_key'
 const PORTAL_VIEWS = ['studio', 'history', 'gallery'] as const
 type PortalView = (typeof PORTAL_VIEWS)[number]
-
-const SIZE_OPTIONS = [
-  { label: 'Auto', value: 'auto' },
-  { label: '1024x1024', value: '1024x1024' },
-  { label: '1536x864', value: '1536x864' },
-  { label: '864x1536', value: '864x1536' },
-  { label: '2048x2048', value: '2048x2048' },
-  { label: '2560x1440', value: '2560x1440' },
-  { label: '1440x2560', value: '1440x2560' },
-]
+const PORTAL_JOB_STATUSES = ['queued', 'running', 'succeeded', 'failed'] as const
+type PortalJobStatusFilter = 'all' | (typeof PORTAL_JOB_STATUSES)[number]
 
 const FORMAT_OPTIONS = [
   { label: 'PNG', value: 'png' },
@@ -79,24 +96,28 @@ const FORMAT_OPTIONS = [
 const MAX_INPUT_IMAGES = 4
 const HISTORY_PAGE_SIZE = 20
 const GALLERY_PAGE_SIZE = 16
-const RECENT_JOB_COUNT = 3
-const PORTAL_INSPIRATIONS: Array<{ scene: StudioScene; size: string }> = [
-  { scene: 'landscape', size: '1536x864' },
-  { scene: 'product', size: '1024x1024' },
-  { scene: 'architecture', size: '864x1536' },
+const RECENT_JOB_COUNT = 12
+const PORTAL_INSPIRATIONS: Array<{ scene: StudioScene; size: string; styleID: string }> = [
+  { scene: 'landscape', size: '1536x864', styleID: 'cinematic' },
+  { scene: 'product', size: '1024x1024', styleID: 'commerce' },
+  { scene: 'architecture', size: '864x1536', styleID: 'wallpaper' },
 ]
 
-function PortalInspiration({ onSelect }: { onSelect: (scene: StudioScene, size: string) => void }) {
+function PortalInspiration({ onSelect }: { onSelect: (scene: StudioScene, size: string, styleID: string) => void }) {
   const { t } = useTranslation()
   return (
-    <div className="portal-inspiration">
+    <div className="portal-inspiration animate-image-studio-fade-in">
       <span className="portal-eyebrow"><Lightbulb className="size-3.5" />{t('imageStudioPortal.design.inspirationEyebrow')}</span>
       <h2>{t('imageStudioPortal.design.inspirationTitle')}</h2>
       <p>{t('imageStudioPortal.design.inspirationDesc')}</p>
       <div className="portal-inspiration-grid">
-        {PORTAL_INSPIRATIONS.map(({ scene, size }) => (
-          <Button key={scene} type="button" variant="ghost" className="portal-inspiration-card" onClick={() => onSelect(scene, size)}>
-            <div className="portal-inspiration-art"><StudioArtwork scene={scene} className="size-full" /><span><ArrowUpRight className="size-4" /></span></div>
+        {PORTAL_INSPIRATIONS.map(({ scene, size, styleID }) => (
+          <Button key={scene} type="button" variant="ghost" className="portal-inspiration-card" onClick={() => onSelect(scene, size, styleID)}>
+            <div className="portal-inspiration-art">
+              <StudioArtwork scene={scene} className="size-full" />
+              <span className="portal-inspiration-size">{size.replace('x', '×')}</span>
+              <span className="portal-inspiration-arrow"><ArrowUpRight className="size-3.5" /></span>
+            </div>
             <span className="portal-inspiration-name">{t(`imageStudioPortal.design.inspiration.${scene}.title`)}</span>
             <span className="portal-inspiration-note">{t(`imageStudioPortal.design.inspiration.${scene}.description`)}</span>
           </Button>
@@ -155,15 +176,6 @@ function thumbnailSrc(asset: ImageAsset, localURLs: Record<number, string>): str
   return asset.thumbnail_url || imageSrc(asset, localURLs)
 }
 
-function blobToDataURL(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result || ''))
-    reader.onerror = () => reject(new Error('Failed to read image'))
-    reader.readAsDataURL(blob)
-  })
-}
-
 async function assetToDataURL(apiKey: string, asset: ImageAsset): Promise<string> {
   if (asset.cache_b64_json) {
     const mime = asset.mime_type?.trim() || 'image/png'
@@ -173,16 +185,25 @@ async function assetToDataURL(apiKey: string, asset: ImageAsset): Promise<string
   return blobToDataURL(blob)
 }
 
-function jobStatusClass(status: string): string {
+function parsePortalJobParams(job?: ImageGenerationJob | null): Partial<CreateImageJobPayload> {
+  if (!job?.params_json) return {}
+  try {
+    return JSON.parse(job.params_json) as Partial<CreateImageJobPayload>
+  } catch {
+    return {}
+  }
+}
+
+function jobStatusTone(status: string): 'success' | 'danger' | 'info' | 'neutral' {
   switch (status) {
     case 'succeeded':
-      return 'border-transparent bg-emerald-500/14 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300'
+      return 'success'
     case 'failed':
-      return 'border-transparent bg-red-500/14 text-red-600 dark:bg-red-500/20 dark:text-red-300'
+      return 'danger'
     case 'running':
-      return 'border-transparent bg-blue-500/14 text-blue-600 dark:bg-blue-500/20 dark:text-blue-300'
+      return 'info'
     default:
-      return 'border-transparent bg-slate-500/14 text-slate-600 dark:bg-slate-500/20 dark:text-slate-300'
+      return 'neutral'
   }
 }
 
@@ -203,7 +224,12 @@ function PortalTabs({ activeView, className }: { activeView: PortalView; classNa
     { view: 'gallery' as const, label: t('imageStudioPortal.views.gallery'), icon: Images, to: '/image-studio/gallery' },
   ]
   return (
-    <nav className={cn('portal-navigation', className)} aria-label={t('imageStudioPortal.title')}>
+    <GlideMenu
+      as="nav"
+      className={cn('portal-navigation', className)}
+      indicatorClassName="rounded-[9px]"
+      aria-label={t('imageStudioPortal.title')}
+    >
       {tabs.map((tab) => {
         const Icon = tab.icon
         const active = activeView === tab.view
@@ -211,6 +237,7 @@ function PortalTabs({ activeView, className }: { activeView: PortalView; classNa
           <NavLink
             key={tab.view}
             to={tab.to}
+            data-glide-item="true"
             aria-current={active ? 'page' : undefined}
             className="portal-nav-link"
           >
@@ -219,18 +246,17 @@ function PortalTabs({ activeView, className }: { activeView: PortalView; classNa
           </NavLink>
         )
       })}
-    </nav>
+    </GlideMenu>
   )
 }
 
 export default function ImageStudioPortal() {
   const { t, i18n } = useTranslation()
-  const { siteName, siteLogo } = useBranding()
+  const { siteName, siteLogo, defaultLogo } = useBranding()
   const { view } = useParams()
   const navigate = useNavigate()
   const activeView = normalizeView(view)
-  const logoSrc = siteLogo || DEFAULT_SITE_LOGO
-  const fileInputRef = useRef<HTMLInputElement>(null)
+  const logoSrc = siteLogo || defaultLogo
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const workspaceRef = useRef<HTMLDivElement>(null)
   const [mobilePanel, setMobilePanel] = useState<'compose' | 'canvas'>('compose')
@@ -270,12 +296,13 @@ export default function ImageStudioPortal() {
   useEffect(() => { setQuality(current => normalizeImageQualityForModel(current, model)) }, [model])
   const [outputFormat, setOutputFormat] = useState('png')
   const [style, setStyle] = useState('')
+  const [stylePresetsOpen, setStylePresetsOpen] = useState(false)
   const [imageToImageMode, setImageToImageMode] = useState(false)
   const [inputImageDataURLs, setInputImageDataURLs] = useState<string[]>([])
+  const inputImageDataURLsRef = useRef(inputImageDataURLs)
+  inputImageDataURLsRef.current = inputImageDataURLs
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  const [dragOver, setDragOver] = useState(false)
   const [galleryPickerOpen, setGalleryPickerOpen] = useState(false)
-  const [galleryPickerSelected, setGalleryPickerSelected] = useState<Set<number>>(() => new Set())
   const [galleryPickerLoading, setGalleryPickerLoading] = useState(false)
   const [galleryPickerConfirming, setGalleryPickerConfirming] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -284,11 +311,16 @@ export default function ImageStudioPortal() {
   const [previewPrompt, setPreviewPrompt] = useState('')
   const [toast, setToast] = useState('')
   const [galleryLoading, setGalleryLoading] = useState(false)
+  const [gallerySearch, setGallerySearch] = useState('')
+  const [galleryOrientation, setGalleryOrientation] = useState<ImageOrientation>('all')
+  const [galleryLayout, setGalleryLayout] = useState<'grid' | 'masonry'>('grid')
 
   const [historyJobs, setHistoryJobs] = useState<ImageGenerationJob[]>([])
   const [historyTotal, setHistoryTotal] = useState(0)
   const [historyPage, setHistoryPage] = useState(1)
   const [historyLoading, setHistoryLoading] = useState(false)
+  const [historySearch, setHistorySearch] = useState('')
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<PortalJobStatusFilter>('all')
 
   const [assets, setAssets] = useState<ImageAsset[]>([])
   const [assetTotal, setAssetTotal] = useState(0)
@@ -567,10 +599,10 @@ export default function ImageStudioPortal() {
     setLoginError('')
   }
 
-  const appendInputImages = (files: FileList | File[]) => {
+  const appendInputImages = useCallback((files: FileList | File[], options?: { autoSwitch?: boolean; toastOnSwitch?: boolean }) => {
     const list = Array.from(files).filter((file) => file.type.startsWith('image/'))
     if (list.length === 0) return
-    const remaining = MAX_INPUT_IMAGES - inputImageDataURLs.length
+    const remaining = MAX_INPUT_IMAGES - inputImageDataURLsRef.current.length
     if (remaining <= 0) {
       showToast(t('images.maxInputImages', { max: MAX_INPUT_IMAGES }))
       return
@@ -587,8 +619,30 @@ export default function ImageStudioPortal() {
           }),
       ),
     ).then((urls) => {
-      setInputImageDataURLs((current) => [...current, ...urls].slice(0, MAX_INPUT_IMAGES))
+      if (urls.length > 0) {
+        setInputImageDataURLs((current) => [...current, ...urls].slice(0, MAX_INPUT_IMAGES))
+        if (options?.autoSwitch) setImageToImageMode(true)
+        if (options?.toastOnSwitch) showToast(t('images.workspace.pastedReference', { count: urls.length }))
+      }
     })
+  }, [showToast, t])
+
+  useEffect(() => {
+    if (!activeAPIKey || activeView !== 'studio') return
+    const handlePaste = (event: ClipboardEvent) => {
+      if (galleryPickerOpen || previewAsset) return
+      const files = extractImageFilesFromClipboard(event.clipboardData)
+      if (files.length === 0) return
+      event.preventDefault()
+      appendInputImages(files, { autoSwitch: true, toastOnSwitch: true })
+    }
+    window.addEventListener('paste', handlePaste)
+    return () => window.removeEventListener('paste', handlePaste)
+  }, [activeAPIKey, activeView, appendInputImages, galleryPickerOpen, previewAsset])
+
+  const changeGenerationModel = (nextModel: string) => {
+    setModel(nextModel)
+    setSize((current) => sizeForAspect(nextModel, aspectFromSize(current)))
   }
 
   const openGalleryPicker = async () => {
@@ -598,8 +652,6 @@ export default function ImageStudioPortal() {
       return
     }
     setGalleryPickerOpen(true)
-    setGalleryPickerSelected(new Set())
-    // Always refresh a page of gallery assets for the picker.
     setGalleryPickerLoading(true)
     try {
       const res = await api.getPortalImageAssets(activeAPIKey, {
@@ -616,36 +668,14 @@ export default function ImageStudioPortal() {
     }
   }
 
-  const toggleGalleryPickerAsset = (assetID: number) => {
-    setGalleryPickerSelected((prev) => {
-      const next = new Set(prev)
-      if (next.has(assetID)) {
-        next.delete(assetID)
-        return next
-      }
-      const remaining = MAX_INPUT_IMAGES - inputImageDataURLs.length
-      if (next.size >= remaining) {
-        showToast(t('images.maxInputImages', { max: MAX_INPUT_IMAGES }))
-        return prev
-      }
-      next.add(assetID)
-      return next
-    })
-  }
-
-  const confirmGalleryPicker = async () => {
-    if (!activeAPIKey || galleryPickerSelected.size === 0) {
-      setGalleryPickerOpen(false)
-      return
-    }
-    const selectedAssets = assets.filter((asset) => galleryPickerSelected.has(asset.id))
-    if (selectedAssets.length === 0) {
+  const confirmGalleryPicker = async (selectedAssets: ImageAsset[]) => {
+    if (!activeAPIKey || selectedAssets.length === 0) {
       setGalleryPickerOpen(false)
       return
     }
     setGalleryPickerConfirming(true)
     try {
-      const remaining = MAX_INPUT_IMAGES - inputImageDataURLs.length
+      const remaining = MAX_INPUT_IMAGES - inputImageDataURLsRef.current.length
       const toAdd = selectedAssets.slice(0, remaining)
       const urls: string[] = []
       for (const asset of toAdd) {
@@ -657,7 +687,6 @@ export default function ImageStudioPortal() {
         showToast(t('imageStudioPortal.galleryImagesAdded', { count: urls.length }))
       }
       setGalleryPickerOpen(false)
-      setGalleryPickerSelected(new Set())
     } catch (err) {
       showToast(getErrorMessage(err))
     } finally {
@@ -771,6 +800,57 @@ export default function ImageStudioPortal() {
     setPreviewPrompt('')
   }, [])
 
+  const copyAssetImage = async (asset: ImageAsset) => {
+    if (!activeAPIKey) return
+    try {
+      const blob = await api.getPortalImageAssetFile(activeAPIKey, asset.id)
+      await copyImageBlobToClipboard(blob)
+      showToast(t('images.workspace.imageCopied'))
+    } catch (err) {
+      showToast(getErrorMessage(err))
+    }
+  }
+
+  const continueEditFromAsset = async (asset: ImageAsset, promptText?: string) => {
+    if (!activeAPIKey) return
+    try {
+      const dataURL = await assetToDataURL(activeAPIKey, asset)
+      const nextPrompt = (promptText ?? promptForAsset(asset)).trim()
+      const nextModel = asset.model || model
+      setImageToImageMode(true)
+      setInputImageDataURLs([dataURL])
+      if (nextPrompt) setPrompt(nextPrompt)
+      if (nextModel) {
+        setModel(nextModel)
+        setSize(current => sizeForAspect(nextModel, aspectFromSize(current)))
+      }
+      setInspirationOpen(false)
+      setMobilePanel('compose')
+      closePreview()
+      navigate('/image-studio/studio')
+      showToast(t('images.workspace.loadedAsReference'))
+      window.requestAnimationFrame(() => promptRef.current?.focus({ preventScroll: true }))
+    } catch (err) {
+      showToast(getErrorMessage(err))
+    }
+  }
+
+  const fillFormFromJob = (job: ImageGenerationJob) => {
+    const params = parsePortalJobParams(job)
+    const nextModel = params.model || job.assets?.[0]?.model || model
+    setPrompt(job.prompt || '')
+    setModel(nextModel)
+    setSize(sizeForAspect(nextModel, aspectFromSize(params.size || 'auto')))
+    setQuality(params.quality || 'auto')
+    setOutputFormat(params.output_format || 'png')
+    setStyle(params.style || '')
+    setInspirationOpen(false)
+    setMobilePanel('compose')
+    navigate('/image-studio/studio')
+    showToast(t('images.workspace.filledFromJob'))
+    window.requestAnimationFrame(() => promptRef.current?.focus({ preventScroll: true }))
+  }
+
   const copyPreviewPrompt = async (text: string) => {
     const value = text.trim()
     if (!value) {
@@ -793,9 +873,10 @@ export default function ImageStudioPortal() {
     showToast(t('imageStudioPortal.promptFilled'))
   }
 
-  const applyInspiration = (scene: StudioScene, presetSize: string) => {
+  const applyInspiration = (scene: StudioScene, presetSize: string, styleID: string) => {
     setPrompt(t(`imageStudioPortal.design.inspiration.${scene}.prompt`))
-    setSize(presetSize)
+    setSize(sizeForAspect(model, aspectFromSize(presetSize)))
+    setStyle(IMAGE_STYLE_PRESETS.find((preset) => preset.id === styleID)?.value || '')
     setImageToImageMode(false)
     setInspirationOpen(false)
     setMobilePanel('compose')
@@ -808,6 +889,43 @@ export default function ImageStudioPortal() {
   const openInspiration = () => {
     setInspirationOpen(true)
     selectMobilePanel('canvas')
+  }
+
+  const filteredAssets = useMemo(
+    () =>
+      selectImageAssets(
+        assets,
+        { query: gallerySearch, orientation: galleryOrientation },
+        promptForAsset,
+      ),
+    [assets, galleryOrientation, gallerySearch, promptForAsset],
+  )
+
+  const filteredHistoryJobs = useMemo(
+    () =>
+      selectImageJobs(historyJobs, {
+        query: historySearch,
+        status: historyStatusFilter,
+      }),
+    [historyJobs, historySearch, historyStatusFilter],
+  )
+
+  const previewAssets = useMemo(() => {
+    if (activeView === 'gallery') return filteredAssets
+    if (activeView === 'history') return filteredHistoryJobs.flatMap((job) => job.assets ?? [])
+    return currentJob?.assets ?? []
+  }, [activeView, currentJob, filteredAssets, filteredHistoryJobs])
+
+  const previewIndex = previewAsset
+    ? previewAssets.findIndex((asset) => asset.id === previewAsset.id)
+    : -1
+
+  const navigatePreview = (direction: -1 | 1) => {
+    const next = previewAssets[previewIndex + direction]
+    if (previewIndex >= 0 && next) {
+      setPreviewAsset(next)
+      setPreviewPrompt(promptForAsset(next))
+    }
   }
 
   const statusLabel = (status: string) => {
@@ -832,13 +950,13 @@ export default function ImageStudioPortal() {
 
   if (bootstrapping) {
     return (
-      <div className="flex min-h-dvh items-center justify-center bg-background text-foreground">
-        <div className="flex flex-col items-center gap-3 text-muted-foreground">
-          <div className="relative">
-            <div className="absolute inset-0 animate-ping rounded-full bg-primary/20" />
-            <Loader2 className="relative size-8 animate-spin text-primary" />
+      <div className="portal-login-shell">
+        <div aria-hidden="true" className="portal-login-grid" />
+        <div className="relative flex flex-col items-center gap-4">
+          <div className="portal-busy-loader-shell">
+            <PixelLoader mode="orbit" size="lg" />
           </div>
-          <div className="text-sm">{t('common.loading')}</div>
+          <ShimmerText className="text-sm font-medium">{t('common.loading')}</ShimmerText>
         </div>
       </div>
     )
@@ -846,99 +964,115 @@ export default function ImageStudioPortal() {
 
   if (!activeAPIKey) {
     return (
-      <div className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-background px-4 py-10 text-foreground">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 opacity-80 [background:radial-gradient(55%_45%_at_50%_-8%,color-mix(in_oklab,var(--color-primary)_18%,transparent),transparent_72%)]"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-1/3 opacity-40 [background:radial-gradient(50%_80%_at_50%_100%,color-mix(in_oklab,var(--color-primary)_10%,transparent),transparent)]"
-        />
+      <div className="portal-login-shell">
+        <div aria-hidden="true" className="portal-login-grid" />
         <div className="absolute right-4 top-4 z-10">{toolbar}</div>
-        <Card className="relative w-full max-w-md border-border/70 shadow-2xl shadow-primary/5">
-          <CardContent className="p-7 sm:p-8">
-            <div className="mb-7 flex flex-col items-center text-center">
-              <div className="relative">
-                <div className="absolute -inset-3 rounded-3xl bg-primary/10 blur-xl" />
+        <div className="portal-login-card animate-image-studio-fade-in">
+          <div className="portal-login-showcase" aria-hidden="true">
+            <div className="portal-login-art"><StudioArtwork scene="landscape" /></div>
+            <div className="portal-login-art"><StudioArtwork scene="product" /></div>
+            <div className="portal-login-art"><StudioArtwork scene="architecture" /></div>
+          </div>
+          <div className="p-7 sm:p-8">
+            <div className="mb-6 flex flex-col items-center text-center">
+              <div className="relative -mt-12 mb-3">
+                <div className="absolute -inset-2 rounded-2xl bg-primary/15 blur-lg" />
                 <img
                   src={logoSrc}
                   alt={siteName}
-                  className="relative size-16 rounded-2xl object-cover shadow-md ring-1 ring-border/60"
+                  className="relative size-14 rounded-2xl border-2 border-card object-cover shadow-lg ring-1 ring-border/70"
                 />
               </div>
-              <h1 className="mt-5 text-xl font-semibold tracking-tight text-foreground">
+              <span className="portal-eyebrow mb-2">
+                <Sparkles className="size-3" />
+                {siteName}
+              </span>
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">
                 {t('imageStudioPortal.loginTitle')}
               </h1>
-              <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
+              <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-muted-foreground">
                 {t('imageStudioPortal.loginSubtitle')}
               </p>
             </div>
             <form onSubmit={handleLogin} className="space-y-4">
               <div className="relative">
-                <KeyRound className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   type={showKey ? 'text' : 'password'}
                   value={apiKeyInput}
                   onChange={(event) => setAPIKeyInput(event.target.value)}
                   placeholder={t('imageStudioPortal.keyPlaceholder')}
-                  className="h-11 pl-9 pr-10 font-mono"
+                  className="h-11 rounded-xl pl-10 pr-10 font-mono text-[13px]"
                   autoComplete="off"
                   autoFocus
                 />
                 <button
                   type="button"
-                  className="absolute right-2 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className="absolute right-2 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   onClick={() => setShowKey((v) => !v)}
                 >
                   {showKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                 </button>
               </div>
-              <label className="flex cursor-pointer items-start gap-2.5 select-none">
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-border/60 bg-muted/25 px-3 py-2.5 select-none transition-colors hover:border-border">
                 <input
                   type="checkbox"
                   checked={remember}
                   onChange={(e) => setRemember(e.target.checked)}
                   className="mt-0.5 size-4 shrink-0 cursor-pointer rounded border-border accent-primary"
                 />
-                <span className="text-sm">
+                <span className="text-xs leading-relaxed">
                   <span className="font-medium text-foreground">{t('imageStudioPortal.rememberKey')}</span>
-                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                  <span className="mt-0.5 block text-[11px] text-muted-foreground">
                     {t('imageStudioPortal.rememberHint')}
                   </span>
                 </span>
               </label>
               {loginError ? (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs leading-relaxed text-destructive animate-image-studio-shake">
                   {loginError}
                 </div>
               ) : null}
-              <Button type="submit" className="h-11 w-full" disabled={loginLoading}>
+              <Button type="submit" className="portal-generate h-11 w-full" disabled={loginLoading}>
                 {loginLoading ? <Loader2 className="size-4 animate-spin" /> : <LogIn className="size-4" />}
                 {t('imageStudioPortal.loginButton')}
               </Button>
             </form>
-            <p className="mt-5 flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">
-              <ShieldCheck className="size-3.5" />
+            <p className="mt-5 flex items-center justify-center gap-1.5 text-center text-[11px] text-muted-foreground">
+              <ShieldCheck className="size-3.5 text-primary/80" />
               {t('imageStudioPortal.loginHint')}
             </p>
-          </CardContent>
-        </Card>
+          </div>
+        </div>
       </div>
     )
   }
 
-  const busy = currentJob && ['queued', 'running'].includes(currentJob.status)
   const resultAssets = currentJob?.assets ?? []
+  const currentJobParams = parsePortalJobParams(currentJob)
+  const activeCanvasRequestedSize = currentJobParams.size || size
+  const activeCanvasRequestedModel = currentJobParams.model || model
+  const activePriceBadge =
+    quota?.image_pricing?.[model]?.user_billing_mode === 'per_image'
+      ? t('imageStudioPortal.quota.imagePrice', {
+          price: formatImageStudioQuota(quota.image_pricing[model].image_unit_price),
+        })
+      : null
+  const selectedPreset = IMAGE_STYLE_PRESETS.find((preset) => preset.value === style.trim())
+  const timelineJobs = currentJob
+    ? [currentJob, ...historyJobs.filter((job) => job.id !== currentJob.id)].slice(0, RECENT_JOB_COUNT)
+    : historyJobs.slice(0, RECENT_JOB_COUNT)
+  const galleryFiltersActive = Boolean(gallerySearch.trim() || galleryOrientation !== 'all')
+  const historyFiltersActive = Boolean(historySearch.trim() || historyStatusFilter !== 'all')
 
   return (
     <div className="image-studio-portal">
       <header className="portal-header">
         <div className="portal-header-inner">
           <div className="portal-brand">
-            <img src={logoSrc} alt={siteName} className="size-8 rounded-lg object-cover shadow-sm ring-1 ring-border/60" />
+            <img src={logoSrc} alt={siteName} className="portal-brand-logo" />
             <div className="min-w-0">
-              <div className="portal-brand-title truncate text-sm font-semibold tracking-tight leading-tight">{t('imageStudioPortal.title')}</div>
+              <div className="portal-brand-title truncate leading-tight">{t('imageStudioPortal.title')}</div>
               <div className="truncate text-[11px] text-muted-foreground leading-tight">{siteName}</div>
             </div>
           </div>
@@ -962,11 +1096,6 @@ export default function ImageStudioPortal() {
       <main className="portal-main">
         {quotaLocked ? <div className="portal-quota-notice" role="status">{t(`imageStudioPortal.quota.${quota.status}`)}</div> : null}
         {activeView === 'studio' ? (
-          <>
-          <div className="portal-intro">
-            <div><span className="portal-eyebrow">{t('imageStudioPortal.design.eyebrow')}</span><h1>{t('imageStudioPortal.design.title')}</h1></div>
-            <p>{t('imageStudioPortal.design.subtitle')}</p>
-          </div>
           <div ref={workspaceRef} className="portal-workspace" data-mobile-panel={mobilePanel}>
             <SegmentedPillGroup
               className="portal-mobile-switch"
@@ -1001,152 +1130,90 @@ export default function ImageStudioPortal() {
                       <label htmlFor="portal-prompt">{t('images.prompt')}</label>
                       <Button type="button" size="sm" variant="ghost" className="portal-text-action" onClick={openInspiration}><Lightbulb className="size-3.5" />{t('imageStudioPortal.design.findInspiration')}</Button>
                     </div>
-                    <div className="portal-prompt-editor">
-                    <textarea
-                      id="portal-prompt"
-                      ref={promptRef}
-                      value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
-                      onKeyDown={(e) => {
-                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && prompt.trim() && !submitting && !quotaLocked) {
-                          e.preventDefault()
-                          void submitJob()
-                        }
+                    <div
+                      className="portal-prompt-editor"
+                      onDragOver={(e) => {
+                        if (Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault()
                       }}
-                      rows={5}
-                      maxLength={8000}
-                      placeholder={t('imageStudioPortal.design.promptPlaceholder')}
-                    />
-                    <div className="portal-prompt-footer"><span>{t('imageStudioPortal.design.promptHint')}</span><span>{prompt.length} / 8000</span></div>
+                      onDrop={(e) => {
+                        const files = Array.from(e.dataTransfer.files || []).filter((f) => f.type.startsWith('image/'))
+                        if (files.length === 0) return
+                        e.preventDefault()
+                        appendInputImages(files, { autoSwitch: true, toastOnSwitch: true })
+                      }}
+                    >
+                      <textarea
+                        id="portal-prompt"
+                        ref={promptRef}
+                        value={prompt}
+                        onChange={(e) => setPrompt(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && prompt.trim() && !submitting && !quotaLocked) {
+                            e.preventDefault()
+                            void submitJob()
+                          }
+                        }}
+                        rows={5}
+                        maxLength={8000}
+                        placeholder={t('imageStudioPortal.design.promptPlaceholder')}
+                      />
+                      <div className="portal-prompt-footer">
+                        <span>{t('images.workspace.pasteHintShort')}</span>
+                        <span>{prompt.length} / 8000</span>
+                      </div>
                     </div>
-                  </div>
-
-                  <div className="portal-model-settings">
-                    <Field label={t('images.model')}>
-                      <Select value={model} onValueChange={setModel} options={IMAGE_MODELS} compact />
-                    </Field>
-                    <Field label={t('images.size')}>
-                      <Select value={size} onValueChange={setSize} options={SIZE_OPTIONS.map(option => ({ ...option, label: option.value === 'auto' ? t('imageStudioPortal.design.autoSize') : option.label.replace('x', ' × ') }))} compact />
-                    </Field>
                   </div>
 
                   {imageToImageMode ? (
-                    <div className="flex min-w-0 flex-col gap-1.5">
-                      <div className="flex h-5 items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-muted-foreground">
-                          {t('images.inputImage')}
-                        </span>
-                        <div className="flex items-center gap-0.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="h-6 px-1.5 text-[11px]"
-                            onClick={() => fileInputRef.current?.click()}
-                            disabled={inputImageDataURLs.length >= MAX_INPUT_IMAGES}
-                          >
-                            <Upload className="size-3" />
-                            {t('images.upload')}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="h-6 px-1.5 text-[11px]"
-                            onClick={() => void openGalleryPicker()}
-                            disabled={inputImageDataURLs.length >= MAX_INPUT_IMAGES}
-                          >
-                            <FolderOpen className="size-3" />
-                            {t('imageStudioPortal.fromGallery')}
-                          </Button>
-                        </div>
-                      </div>
-                      <div
-                        className={cn(
-                          'relative flex min-h-[96px] flex-col items-center justify-center rounded-xl border border-dashed px-3 py-2.5 transition-colors',
-                          dragOver
-                            ? 'border-primary bg-primary/8'
-                            : 'border-border/80 bg-muted/20 hover:border-primary/30 hover:bg-muted/35',
-                        )}
-                        onDragOver={(e) => {
-                          e.preventDefault()
-                          setDragOver(true)
-                        }}
-                        onDragLeave={() => setDragOver(false)}
-                        onDrop={(e) => {
-                          e.preventDefault()
-                          setDragOver(false)
-                          if (e.dataTransfer.files?.length) appendInputImages(e.dataTransfer.files)
-                        }}
-                      >
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept="image/*"
-                          multiple
-                          className="hidden"
-                          onChange={(e) => {
-                            if (e.target.files?.length) appendInputImages(e.target.files)
-                            e.target.value = ''
-                          }}
-                        />
-                        {inputImageDataURLs.length === 0 ? (
-                          <div className="flex w-full flex-col items-center gap-2.5 text-center text-muted-foreground">
-                            <Upload className="size-4 opacity-70" />
-                            <div className="text-[11px] font-medium text-foreground">{t('imageStudioPortal.dropImages')}</div>
-                            <div className="flex flex-wrap items-center justify-center gap-1.5">
-                              <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => fileInputRef.current?.click()}>
-                                <Upload className="size-3" />
-                                {t('images.upload')}
-                              </Button>
-                              <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => void openGalleryPicker()}>
-                                <FolderOpen className="size-3" />
-                                {t('imageStudioPortal.fromGallery')}
-                              </Button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="flex w-full flex-wrap gap-2">
-                            {inputImageDataURLs.map((url, index) => (
-                              <div
-                                key={`${index}-${url.slice(0, 24)}`}
-                                className="relative size-14 overflow-hidden rounded-lg border border-border/80 shadow-sm"
-                              >
-                                <img src={url} alt="" className="size-full object-cover" />
-                                <button
-                                  type="button"
-                                  className="absolute right-0.5 top-0.5 rounded-md bg-black/65 p-0.5 text-white"
-                                  onClick={() => setInputImageDataURLs((list) => list.filter((_, i) => i !== index))}
-                                >
-                                  <X className="size-3" />
-                                </button>
-                              </div>
-                            ))}
-                            {inputImageDataURLs.length < MAX_INPUT_IMAGES ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => fileInputRef.current?.click()}
-                                  className="flex size-14 flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border text-muted-foreground hover:border-primary/40 hover:text-primary"
-                                  title={t('images.upload')}
-                                >
-                                  <Upload className="size-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void openGalleryPicker()}
-                                  className="flex size-14 flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border text-muted-foreground hover:border-primary/40 hover:text-primary"
-                                  title={t('imageStudioPortal.fromGallery')}
-                                >
-                                  <FolderOpen className="size-3.5" />
-                                </button>
-                              </>
-                            ) : null}
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                    <ReferenceImagePanel
+                      images={inputImageDataURLs}
+                      maxImages={MAX_INPUT_IMAGES}
+                      onFiles={(files) => appendInputImages(files)}
+                      onRemove={(index) => setInputImageDataURLs((list) => list.filter((_, i) => i !== index))}
+                      onClearAll={() => setInputImageDataURLs([])}
+                      onOpenGalleryPicker={() => void openGalleryPicker()}
+                    />
                   ) : null}
+
+                  <div className="portal-model-settings">
+                    <ModelTierSelector
+                      value={model}
+                      onChange={changeGenerationModel}
+                      priceBadge={activePriceBadge}
+                    />
+                    <AspectRatioGrid
+                      model={model}
+                      size={size}
+                      onChange={setSize}
+                      label={t('images.size')}
+                      adaptiveLabel={t('imageStudioPortal.design.autoSize')}
+                    />
+                  </div>
+
+                  <div className="portal-advanced">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => setStylePresetsOpen((v) => !v)}
+                      aria-expanded={stylePresetsOpen}
+                      className="portal-advanced-toggle"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>{t('images.stylePresets')}</span>
+                        {selectedPreset ? (
+                          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                            {t(`images.stylePreset.${selectedPreset.id}`)}
+                          </span>
+                        ) : null}
+                      </span>
+                      <ChevronDown className={cn('size-4 transition-transform motion-reduce:transition-none', stylePresetsOpen && 'rotate-180')} />
+                    </Button>
+                    {stylePresetsOpen ? (
+                      <div className="mt-2 animate-image-studio-fade-in">
+                        <StylePresetGrid value={style} onChange={setStyle} studio />
+                      </div>
+                    ) : null}
+                  </div>
 
                   <div className="portal-advanced">
                     <Button
@@ -1161,7 +1228,7 @@ export default function ImageStudioPortal() {
                       <ChevronDown className={cn('size-4 transition-transform motion-reduce:transition-none', advancedOpen && 'rotate-180')} />
                     </Button>
                     {advancedOpen ? (
-                      <div id="portal-advanced-settings" className="grid grid-cols-2 gap-3 border-t border-border p-3">
+                      <div id="portal-advanced-settings" className="portal-advanced-panel animate-image-studio-fade-in">
                         <Field label={t('images.quality')}>
                           <Select value={quality} onValueChange={setQuality} options={imageQualityOptions(model)} compact />
                         </Field>
@@ -1184,7 +1251,6 @@ export default function ImageStudioPortal() {
                 </div>
 
                 <div className="portal-composer-footer">
-                  {quota?.image_pricing?.[model]?.user_billing_mode === 'per_image' ? <p className="text-center text-xs text-muted-foreground" role="status">{t('imageStudioPortal.quota.imagePrice', { price: formatImageStudioQuota(quota.image_pricing[model].image_unit_price) })}</p> : null}
                   <Button
                     className="portal-generate"
                     disabled={submitting || !prompt.trim() || quotaLocked}
@@ -1192,208 +1258,166 @@ export default function ImageStudioPortal() {
                   >
                     {submitting ? <RefreshCw className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
                     {t('images.generate')}
+                    <ArrowRight className="ml-auto size-4" />
                   </Button>
-                  <div className="portal-submit-hint"><span>{t('imageStudioPortal.design.privateWorkspace')}</span><kbd>⌘ / Ctrl + Enter</kbd></div>
+                  <div className="portal-submit-hint">
+                    <span>{t('imageStudioPortal.design.privateWorkspace')}</span>
+                    <kbd>⌘ / Ctrl + Enter</kbd>
+                  </div>
                 </div>
               </div>
             </Card>
 
             <div className="portal-preview-column">
-            <Card className="portal-canvas">
-              <div className="portal-panel-heading">
-                <div className="min-w-0">
-                  <h2>{t('imageStudioPortal.canvasTitle')}</h2>
-                  <p className="portal-canvas-subtitle">
-                    {currentJob && !inspirationOpen
-                      ? busy
-                        ? statusLabel(currentJob.status)
-                        : t('imageStudioPortal.latestResult') + ` · #${currentJob.id}`
-                      : t('imageStudioPortal.design.canvasReady')}
-                  </p>
-                </div>
-                {inspirationOpen && currentJob ? <Button size="sm" variant="ghost" className="portal-text-action" onClick={() => setInspirationOpen(false)}>{t('imageStudioPortal.design.backToResult')}<ArrowRight className="size-3.5" /></Button> : resultAssets[0] && !inspirationOpen ? (
-                  <div className="flex shrink-0 gap-1">
-                    <Button size="sm" variant="outline" className="h-8" onClick={() => openPreview(resultAssets[0], currentJob?.prompt)} aria-label={t('imageStudioPortal.viewFullscreen')}>
-                      <Expand className="size-3.5" />
-                      <span className="hidden sm:inline">{t('imageStudioPortal.preview')}</span>
+              <StudioStageCanvas
+                currentJob={currentJob}
+                assets={resultAssets}
+                getPreviewURL={(asset) => imageSrc(asset, assetURLs)}
+                getThumbnailURL={(asset) => thumbnailSrc(asset, assetURLs)}
+                prompt={currentJob?.prompt || ''}
+                requestedSize={activeCanvasRequestedSize}
+                requestedModel={activeCanvasRequestedModel}
+                showEmptyOverride={inspirationOpen}
+                headerExtra={
+                  inspirationOpen && currentJob ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="portal-text-action"
+                      onClick={() => setInspirationOpen(false)}
+                    >
+                      {t('imageStudioPortal.design.backToResult')}
+                      <ArrowRight className="size-3" />
                     </Button>
-                    <Button size="sm" variant="outline" className="h-8" onClick={() => void downloadAsset(resultAssets[0])} aria-label={t('images.download')}>
-                      <Download className="size-3.5" />
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-              <div className={cn('portal-canvas-body', currentJob && !inspirationOpen && 'portal-canvas-has-job')}>
-                {currentJob && !inspirationOpen ? (
-                  busy ? (
-                    <div className="flex w-full max-w-md flex-col items-center gap-4 animate-image-studio-fade-in">
-                      <div className="image-studio-checkerboard relative aspect-[16/10] w-full overflow-hidden rounded-2xl border border-border/70 shadow-inner">
-                        <div className="absolute inset-y-0 w-1/2 animate-image-studio-shimmer bg-gradient-to-r from-transparent via-white/25 to-transparent dark:via-white/10" />
-                      </div>
-                      <div className="flex flex-col items-center gap-2">
-                        <div className="h-1.5 w-44 overflow-hidden rounded-full bg-muted">
-                          <div className="h-full w-1/2 animate-image-studio-progress rounded-full bg-primary/70" />
-                        </div>
-                        <div className="text-sm font-medium">{statusLabel(currentJob.status)}</div>
-                        <div className="text-xs text-muted-foreground">{t('imageStudioPortal.design.runningHint')}</div>
-                      </div>
-                    </div>
-                  ) : currentJob.status === 'failed' ? (
-                    <div className="flex max-w-md flex-col items-center gap-3 px-2 text-center animate-image-studio-fade-in">
-                      <div className="rounded-2xl border border-destructive/25 bg-destructive/10 px-5 py-3.5 animate-image-studio-shake">
-                        <div className="text-sm font-semibold text-destructive">{t('images.createJobFailed')}</div>
-                        <div className="mt-1.5 text-xs leading-relaxed text-destructive/90">
-                          {currentJob.error_message || t('imageStudioPortal.tryAgain')}
-                        </div>
-                      </div>
-                      <Button size="sm" variant="outline" onClick={() => void submitJob()} disabled={submitting || !prompt.trim()}>
-                        <RefreshCw className="size-3.5" />
-                        {t('imageStudioPortal.retry')}
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="flex w-full flex-col items-center gap-3 animate-image-studio-result-in">
-                      {resultAssets.length === 0 ? (
-                        <div className="text-sm text-muted-foreground">{t('imageStudioPortal.emptyResult')}</div>
-                      ) : (
-                        <div className="flex w-full flex-wrap items-stretch justify-center gap-3">
-                          {resultAssets.map((asset) => {
-                            const src = imageSrc(asset, assetURLs)
-                            return (
-                              <div
-                                key={asset.id}
-                                className="portal-result-card group"
-                              >
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  className="portal-result-image image-studio-checkerboard"
-                                  onClick={() => openPreview(asset, currentJob.prompt)}
-                                  title={t('imageStudioPortal.viewFullscreen')}
-                                >
-                                  {src ? (
-                                    <img
-                                      src={src}
-                                      alt={asset.filename}
-                                      className="portal-result-original"
-                                    />
-                                  ) : (
-                                    <div className="flex size-full items-center justify-center text-muted-foreground">
-                                      <Loader2 className="size-5 animate-spin" />
-                                    </div>
-                                  )}
-                                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition-all group-hover:bg-black/25 group-hover:opacity-100">
-                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-xs font-medium text-white">
-                                      <Expand className="size-3.5" />
-                                      {t('imageStudioPortal.viewFullscreen')}
-                                    </span>
-                                  </div>
-                                </Button>
-                                <div className="flex items-center justify-between gap-2 border-t border-border/60 px-3 py-2">
-                                  <span className="truncate text-[11px] text-muted-foreground">
-                                    {asset.actual_size || (asset.width && asset.height ? `${asset.width}x${asset.height}` : asset.model)}
-                                  </span>
-                                  <div className="flex shrink-0 gap-1">
-                                    <Button
-                                      size="icon-sm"
-                                      variant="ghost"
-                                      className="size-7"
-                                      onClick={() => openPreview(asset, currentJob.prompt)}
-                                      aria-label={t('imageStudioPortal.viewFullscreen')}
-                                    >
-                                      <Expand className="size-3.5" />
-                                    </Button>
-                                    <Button size="icon-sm" variant="ghost" className="size-7" onClick={() => void downloadAsset(asset)} aria-label={t('images.download')}>
-                                      <Download className="size-3.5" />
-                                    </Button>
-                                  </div>
-                                </div>
-                              </div>
-                            )
-                          })}
-                        </div>
-                      )}
-                      <p className="portal-result-hint">{t('imageStudioPortal.design.fullImageHint')}</p>
-                    </div>
-                  )
-                ) : (
-                  <PortalInspiration onSelect={applyInspiration} />
-                )}
-              </div>
-            </Card>
-            <section className="portal-recent" aria-label={t('imageStudioPortal.design.recentTitle')}>
-              <div className="portal-recent-heading"><h2>{t('imageStudioPortal.design.recentTitle')}</h2><NavLink to="/image-studio/history">{t('imageStudioPortal.design.allHistory')}<ArrowRight className="size-3.5" /></NavLink></div>
-              {historyLoading && historyJobs.length === 0 ? <p className="portal-recent-empty">{t('common.loading')}</p> : historyJobs.length === 0 ? <p className="portal-recent-empty">{t('imageStudioPortal.design.recentEmpty')}</p> : (
-                <div className="portal-recent-grid">
-                  {historyJobs.slice(0, RECENT_JOB_COUNT).map(job => {
-                    const asset = job.assets?.[0]
-                    const src = asset ? thumbnailSrc(asset, assetURLs) : ''
-                    return <Button key={job.id} type="button" variant="ghost" className="portal-recent-item" onClick={() => { setCurrentJob(job); setInspirationOpen(false); selectMobilePanel('canvas') }}>
-                      <span className="portal-recent-thumb">{src ? <img loading="lazy" decoding="async" src={src} alt="" /> : <ImageIcon className="size-4" />}</span>
-                      <span className="portal-recent-description"><span>{job.prompt}</span><small><span className={cn('portal-status-dot', `portal-status-${job.status}`)} />{statusLabel(job.status)}</small></span>
-                    </Button>
-                  })}
-                </div>
-              )}
-            </section>
+                  ) : null
+                }
+                emptyContent={<PortalInspiration onSelect={applyInspiration} />}
+                onPreview={(asset) => openPreview(asset, currentJob?.prompt)}
+                onDownload={(asset) => void downloadAsset(asset)}
+                onCopyImage={(asset) => copyAssetImage(asset)}
+                onCopyPrompt={() => void copyPreviewPrompt(currentJob?.prompt || '')}
+                onContinueEdit={(asset) => void continueEditFromAsset(asset, currentJob?.prompt)}
+                onFillForm={currentJob ? () => fillFormFromJob(currentJob) : undefined}
+                onRerun={currentJob?.status === 'failed' ? () => void submitJob() : undefined}
+                onDelete={(asset) => void deleteAsset(asset)}
+              />
+
+              <StudioFilmstrip
+                jobs={timelineJobs}
+                activeJobId={!inspirationOpen ? currentJob?.id : null}
+                loading={historyLoading}
+                getThumbnailSrc={(asset) => thumbnailSrc(asset, assetURLs)}
+                onSelect={(job) => {
+                  setCurrentJob(job)
+                  setInspirationOpen(false)
+                  selectMobilePanel('canvas')
+                }}
+                onRefresh={() => void loadHistory(activeAPIKey, 1, RECENT_JOB_COUNT)}
+                onViewAll={() => navigate('/image-studio/history')}
+                title={t('imageStudioPortal.design.recentTitle')}
+                viewAllLabel={t('imageStudioPortal.design.allHistory')}
+                emptyLabel={t('imageStudioPortal.design.recentEmpty')}
+              />
             </div>
           </div>
-          </>
         ) : null}
 
         {activeView === 'history' ? (
-          <Card className="border-border/70 shadow-md shadow-black/[0.03] animate-image-studio-fade-in dark:shadow-black/20">
-            <CardContent className="p-3.5 sm:p-4">
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex size-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                    <Clock3 className="size-4" />
+          <Card className="portal-collection-card gap-0 py-0 animate-image-studio-fade-in">
+            <div className="portal-collection-head">
+              <div className="flex items-center gap-3">
+                <div className="portal-collection-icon">
+                  <Clock3 className="size-4.5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-[15px] font-semibold tracking-tight">{t('imageStudioPortal.historyHeading')}</h2>
+                    <ValuePill tone="primary" count={historyTotal}>{t('imageStudioPortal.jobCount', { count: historyTotal })}</ValuePill>
                   </div>
-                  <div>
-                    <div className="text-sm font-semibold tracking-tight">{t('imageStudioPortal.historyHeading')}</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {t('imageStudioPortal.jobCount', { count: historyTotal })} · {t('imageStudioPortal.historyDesc')}
-                    </div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    {t('imageStudioPortal.historyDesc')}
                   </div>
                 </div>
-                <Button size="sm" variant="outline" className="h-8" onClick={() => void loadHistory()} disabled={historyLoading}>
-                  <RefreshCw className={cn('size-3.5', historyLoading && 'animate-spin')} />
-                  {t('common.refresh')}
-                </Button>
               </div>
+              <Button size="sm" variant="outline" className="h-8.5 rounded-xl" onClick={() => void loadHistory()} disabled={historyLoading}>
+                <RefreshCw className={cn('size-3.5', historyLoading && 'animate-spin')} />
+                {t('common.refresh')}
+              </Button>
+            </div>
+            <CardContent className="space-y-4 p-4 sm:p-5">
+              {historyJobs.length > 0 || historyFiltersActive ? (
+                <div className="studio-collection-toolbar">
+                  <StudioCollectionSearch
+                    value={historySearch}
+                    onChange={setHistorySearch}
+                    placeholder={t('images.collections.searchHistory')}
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('images.collections.statusFilter')}>
+                    {(['all', ...PORTAL_JOB_STATUSES] as const).map((status) => (
+                      <button
+                        key={status}
+                        type="button"
+                        aria-pressed={historyStatusFilter === status}
+                        onClick={() => setHistoryStatusFilter(status)}
+                        className={cn(
+                          'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition-colors',
+                          historyStatusFilter === status
+                            ? 'border-primary/30 bg-primary/10 text-primary'
+                            : 'border-border/70 bg-background/60 text-muted-foreground hover:border-primary/25 hover:bg-muted/60 hover:text-foreground',
+                        )}
+                      >
+                        {status === 'all' ? t('common.all') : statusLabel(status)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
 
               {historyLoading && historyJobs.length === 0 ? (
-                <div className="flex items-center justify-center py-16 text-muted-foreground">
-                  <Loader2 className="size-6 animate-spin" />
+                <div className="flex flex-col items-center justify-center gap-3 py-16 text-muted-foreground">
+                  <PixelLoader mode="drive" size="md" label={t('common.loading')} />
                 </div>
-              ) : historyJobs.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-border py-14 text-center">
-                  <History className="size-8 text-muted-foreground/50" />
-                  <div className="text-sm text-muted-foreground">{t('imageStudioPortal.emptyHistory')}</div>
+              ) : filteredHistoryJobs.length === 0 ? (
+                <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border bg-muted/15 py-16 text-center">
+                  <span className="flex size-12 items-center justify-center rounded-2xl border border-border bg-card text-muted-foreground shadow-sm">
+                    {historyFiltersActive ? <Search className="size-5" /> : <History className="size-5" />}
+                  </span>
+                  <div className="text-sm font-medium text-muted-foreground">
+                    {historyFiltersActive ? t('images.collections.noMatches') : t('imageStudioPortal.emptyHistory')}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={
+                      historyFiltersActive
+                        ? () => { setHistorySearch(''); setHistoryStatusFilter('all') }
+                        : () => navigate('/image-studio/studio')
+                    }
+                  >
+                    {historyFiltersActive ? t('images.collections.resetFilters') : t('images.collections.startCreating')}
+                    <ArrowRight className="size-3.5" />
+                  </Button>
                 </div>
               ) : (
-                <div className="space-y-2">
-                  {historyJobs.map((job) => {
+                <div className="space-y-2.5">
+                  {filteredHistoryJobs.map((job) => {
                     const thumb = job.assets?.[0]
                     const thumbSrc = thumb ? thumbnailSrc(thumb, assetURLs) : ''
                     const canPreview = Boolean(thumb)
                     return (
-                      <div
-                        key={job.id}
-                        className="group flex gap-3 rounded-xl border border-border/70 bg-muted/15 p-2.5 transition-colors hover:border-primary/25 hover:bg-muted/30 sm:p-3"
-                      >
+                      <div key={job.id} className="portal-history-row group">
                         <button
                           type="button"
                           disabled={!canPreview}
                           onClick={() => thumb && openPreview(thumb, job.prompt)}
                           className={cn(
-                            'image-studio-checkerboard size-16 shrink-0 overflow-hidden rounded-xl border border-border/60',
-                            canPreview && 'cursor-zoom-in hover:ring-2 hover:ring-primary/30',
+                            'image-studio-checkerboard relative size-18 shrink-0 overflow-hidden rounded-xl border border-border/70 transition-all',
+                            canPreview && 'cursor-zoom-in hover:border-primary/45 hover:ring-2 hover:ring-primary/20',
                           )}
                           title={canPreview ? t('imageStudioPortal.viewFullscreen') : undefined}
                         >
                           {thumbSrc ? (
-                            <img loading="lazy" decoding="async" src={thumbSrc} alt="" className="size-full object-cover" />
+                            <img loading="lazy" decoding="async" src={thumbSrc} alt="" className="size-full object-cover transition-transform duration-300 group-hover:scale-105" />
                           ) : (
                             <div className="flex size-full items-center justify-center text-muted-foreground/50">
                               <ImageIcon className="size-5" />
@@ -1402,35 +1426,49 @@ export default function ImageStudioPortal() {
                         </button>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <Badge className={jobStatusClass(job.status)}>{statusLabel(job.status)}</Badge>
-                            <span className="text-[11px] tabular-nums text-muted-foreground">#{job.id}</span>
+                            <ValuePill tone={jobStatusTone(job.status)} dot pulse={job.status === 'running'}>
+                              {statusLabel(job.status)}
+                            </ValuePill>
+                            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">#{job.id}</span>
                             <span className="text-[11px] text-muted-foreground">{formatBeijingTime(job.created_at)}</span>
                           </div>
-                          <div className="mt-1 line-clamp-2 text-sm leading-snug text-foreground">{job.prompt}</div>
+                          <div className="mt-1.5 line-clamp-2 text-[13.5px] leading-relaxed text-foreground">{job.prompt}</div>
                           {job.error_message || job.warning ? (
-                            <div className={`mt-1 line-clamp-1 text-xs ${job.status === 'failed' ? 'text-destructive' : 'text-amber-700 dark:text-amber-300'}`}>
+                            <div className={`mt-1.5 line-clamp-1 rounded-lg px-2 py-1 text-xs ${job.status === 'failed' ? 'bg-destructive/8 text-destructive' : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'}`}>
                               {job.error_message || job.warning}
                             </div>
                           ) : null}
                         </div>
-                        <div className="flex shrink-0 flex-col gap-1.5 sm:flex-row sm:items-start">
-                          {canPreview ? (
+                        <div className="flex shrink-0 flex-wrap gap-1.5 sm:items-start">
+                          {canPreview && thumb ? (
                             <Button
                               size="sm"
                               variant="outline"
-                              className="h-8"
-                              onClick={() => thumb && openPreview(thumb, job.prompt)}
+                              className="h-8 rounded-lg"
+                              onClick={() => openPreview(thumb, job.prompt)}
                             >
                               <Expand className="size-3.5" />
                               {t('imageStudioPortal.preview')}
                             </Button>
                           ) : null}
+                          {canPreview && thumb ? (
+                            <Button
+                              size="icon-sm"
+                              variant="outline"
+                              className="h-8 w-8 rounded-lg"
+                              onClick={() => void continueEditFromAsset(thumb, job.prompt)}
+                              title={t('images.workspace.continueEdit')}
+                              aria-label={t('images.workspace.continueEdit')}
+                            >
+                              <ImagePlus className="size-3.5" />
+                            </Button>
+                          ) : null}
                           <Button
                             size="sm"
                             variant="outline"
-                            className="h-8"
-                            onClick={() => usePromptInStudio(job.prompt)}
-                            title={t('imageStudioPortal.usePrompt')}
+                            className="h-8 rounded-lg"
+                            onClick={() => fillFormFromJob(job)}
+                            title={t('images.workspace.fillToForm')}
                           >
                             <Pencil className="size-3.5" />
                             <span className="hidden sm:inline">{t('imageStudioPortal.usePrompt')}</span>
@@ -1438,7 +1476,7 @@ export default function ImageStudioPortal() {
                           <Button
                             size="icon-sm"
                             variant="outline"
-                            className="h-8 w-8"
+                            className="h-8 w-8 rounded-lg hover:border-destructive/40 hover:text-destructive"
                             onClick={() => void deleteJob(job)}
                             disabled={['queued', 'running'].includes(job.status)}
                             title={t('common.delete')}
@@ -1468,106 +1506,194 @@ export default function ImageStudioPortal() {
         ) : null}
 
         {activeView === 'gallery' ? (
-          <Card className="border-border/70 shadow-md shadow-black/[0.03] animate-image-studio-fade-in dark:shadow-black/20">
-            <CardContent className="p-3.5 sm:p-4">
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex size-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                    <Images className="size-4" />
+          <Card className="portal-collection-card gap-0 py-0 animate-image-studio-fade-in">
+            <div className="portal-collection-head">
+              <div className="flex items-center gap-3">
+                <div className="portal-collection-icon">
+                  <Images className="size-4.5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-[15px] font-semibold tracking-tight">{t('imageStudioPortal.galleryHeading')}</h2>
+                    <ValuePill tone="primary" count={assetTotal}>{t('imageStudioPortal.assetCount', { count: assetTotal })}</ValuePill>
                   </div>
-                  <div>
-                    <div className="text-sm font-semibold tracking-tight">{t('imageStudioPortal.galleryHeading')}</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {t('imageStudioPortal.assetCount', { count: assetTotal })} · {t('imageStudioPortal.galleryDesc')}
-                    </div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    {t('imageStudioPortal.galleryDesc')}
                   </div>
                 </div>
-                <Button size="sm" variant="outline" className="h-8" onClick={() => void loadAssets()} disabled={galleryLoading}>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="studio-layout-switch" role="group" aria-label={t('images.collections.galleryLayout')}>
+                  <button
+                    type="button"
+                    aria-pressed={galleryLayout === 'grid'}
+                    aria-label={t('images.collections.gridView')}
+                    title={t('images.collections.gridView')}
+                    onClick={() => setGalleryLayout('grid')}
+                  >
+                    <Grid2X2 className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={galleryLayout === 'masonry'}
+                    aria-label={t('images.collections.masonryView')}
+                    title={t('images.collections.masonryView')}
+                    onClick={() => setGalleryLayout('masonry')}
+                  >
+                    <Columns3 className="size-3.5" />
+                  </button>
+                </div>
+                <Button size="sm" variant="outline" className="h-8.5 rounded-xl" onClick={() => void loadAssets()} disabled={galleryLoading}>
                   <RefreshCw className={cn('size-3.5', galleryLoading && 'animate-spin')} />
                   {t('common.refresh')}
                 </Button>
               </div>
+            </div>
+            <CardContent className="space-y-4 p-4 sm:p-5">
+              {assets.length > 0 || galleryFiltersActive ? (
+                <div className="studio-collection-toolbar">
+                  <StudioCollectionSearch
+                    value={gallerySearch}
+                    onChange={setGallerySearch}
+                    placeholder={t('images.collections.searchGallery')}
+                  />
+                  <div className="studio-gallery-orientation" role="group" aria-label={t('images.collections.orientationFilter')}>
+                    {(['all', 'square', 'landscape', 'portrait'] as const).map((orientation) => (
+                      <button
+                        key={orientation}
+                        type="button"
+                        aria-pressed={galleryOrientation === orientation}
+                        onClick={() => setGalleryOrientation(orientation)}
+                        className={cn(
+                          'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition-colors',
+                          galleryOrientation === orientation
+                            ? 'border-primary/30 bg-primary/10 text-primary'
+                            : 'border-border/70 bg-background/60 text-muted-foreground hover:border-primary/25 hover:bg-muted/60 hover:text-foreground',
+                        )}
+                      >
+                        {t(`images.collections.orientation.${orientation}`)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
 
               {galleryLoading && assets.length === 0 ? (
-                <div className="flex items-center justify-center py-16 text-muted-foreground">
-                  <Loader2 className="size-6 animate-spin" />
+                <div className="flex flex-col items-center justify-center gap-3 py-16 text-muted-foreground">
+                  <PixelLoader mode="drive" size="md" label={t('common.loading')} />
                 </div>
-              ) : assets.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-border py-14 text-center">
-                  <Images className="size-8 text-muted-foreground/50" />
-                  <div className="text-sm text-muted-foreground">{t('imageStudioPortal.emptyGallery')}</div>
+              ) : filteredAssets.length === 0 ? (
+                <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border bg-muted/15 py-16 text-center">
+                  <span className="flex size-12 items-center justify-center rounded-2xl border border-border bg-card text-muted-foreground shadow-sm">
+                    {galleryFiltersActive ? <Search className="size-5" /> : <Images className="size-5" />}
+                  </span>
+                  <div className="text-sm font-medium text-muted-foreground">
+                    {galleryFiltersActive ? t('images.collections.noMatches') : t('imageStudioPortal.emptyGallery')}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={
+                      galleryFiltersActive
+                        ? () => { setGallerySearch(''); setGalleryOrientation('all') }
+                        : () => navigate('/image-studio/studio')
+                    }
+                  >
+                    {galleryFiltersActive ? t('images.collections.resetFilters') : t('images.collections.startCreating')}
+                    <ArrowRight className="size-3.5" />
+                  </Button>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
-                  {assets.map((asset) => {
+                <div className="studio-gallery-grid" data-layout={galleryLayout}>
+                  {filteredAssets.map((asset) => {
                     const src = thumbnailSrc(asset, assetURLs)
+                    const assetPrompt = promptForAsset(asset)
+                    const ratio = resolveAssetAspectRatio(asset)
                     return (
-                      <div
-                        key={asset.id}
-                        className="group relative overflow-hidden rounded-2xl border border-border/70 bg-card shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/25 hover:shadow-md"
-                      >
-                        <button
-                          type="button"
-                          className="image-studio-checkerboard relative aspect-square w-full cursor-zoom-in"
-                          onClick={() => openPreview(asset)}
-                          title={t('imageStudioPortal.viewFullscreen')}
-                        >
-                          {src ? (
-                            <img loading="lazy" decoding="async" src={src} alt={asset.filename} className="size-full object-cover" />
-                          ) : (
-                            <div className="flex size-full items-center justify-center text-muted-foreground">
-                              <Loader2 className="size-5 animate-spin" />
-                            </div>
-                          )}
-                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition-all group-hover:bg-black/20 group-hover:opacity-100">
-                            <span className="inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-1 text-[11px] font-medium text-white">
-                              <Expand className="size-3" />
-                              {t('imageStudioPortal.preview')}
-                            </span>
+                      <article key={asset.id} className="studio-gallery-card">
+                        <div className="studio-gallery-image-wrap">
+                          <button
+                            type="button"
+                            className="studio-gallery-image"
+                            style={{ '--studio-image-ratio': ratio } as React.CSSProperties}
+                            onClick={() => openPreview(asset, assetPrompt)}
+                            aria-label={t('imageStudioPortal.viewFullscreen')}
+                          >
+                            {src ? (
+                              <img loading="lazy" decoding="async" src={src} alt={assetPrompt || asset.filename} />
+                            ) : (
+                              <div className="flex size-full items-center justify-center text-muted-foreground">
+                                <PixelLoader mode="dots" size="sm" />
+                              </div>
+                            )}
+                          </button>
+                          <div className="studio-gallery-badges">
+                            <span className="studio-gallery-pill">{assetResolution(asset)}</span>
+                            <span className="studio-gallery-pill">{imageAssetFormat(asset)}</span>
                           </div>
-                        </button>
-                        <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/70 via-black/40 to-transparent p-2 pt-8 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
-                          <span className="truncate text-[11px] text-white/90">#{asset.id}</span>
-                          <div className="flex gap-1">
-                            <Button
-                              size="icon-sm"
-                              variant="secondary"
-                              className="size-7 bg-white/15 text-white hover:bg-white/25"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                openPreview(asset)
-                              }}
-                              title={t('imageStudioPortal.viewFullscreen')}
+                          <div className="studio-gallery-hover-bar">
+                            <button
+                              type="button"
+                              className="studio-gallery-hover-btn"
+                              onClick={() => openPreview(asset, assetPrompt)}
                             >
-                              <Expand className="size-3.5" />
-                            </Button>
-                            <Button
-                              size="icon-sm"
-                              variant="secondary"
-                              className="size-7 bg-white/15 text-white hover:bg-white/25"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void downloadAsset(asset)
-                              }}
-                              title={t('images.download')}
-                            >
-                              <Download className="size-3.5" />
-                            </Button>
-                            <Button
-                              size="icon-sm"
-                              variant="secondary"
-                              className="size-7 bg-white/15 text-white hover:bg-white/25"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void deleteAsset(asset)
-                              }}
-                              title={t('common.delete')}
-                            >
-                              <Trash2 className="size-3.5" />
-                            </Button>
+                              <Eye className="size-3.5" />
+                              <span>{t('imageStudioPortal.preview')}</span>
+                            </button>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                className="studio-gallery-hover-btn is-icon"
+                                onClick={() => void continueEditFromAsset(asset, assetPrompt)}
+                                title={t('images.workspace.continueEdit')}
+                                aria-label={t('images.workspace.continueEdit')}
+                              >
+                                <ImagePlus className="size-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                className="studio-gallery-hover-btn is-icon"
+                                onClick={() => void downloadAsset(asset)}
+                                title={t('images.download')}
+                                aria-label={t('images.download')}
+                              >
+                                <Download className="size-3.5" />
+                              </button>
+                              {assetPrompt ? (
+                                <button
+                                  type="button"
+                                  className="studio-gallery-hover-btn is-icon"
+                                  onClick={() => void copyPreviewPrompt(assetPrompt)}
+                                  title={t('images.copyPrompt')}
+                                  aria-label={t('images.copyPrompt')}
+                                >
+                                  <Copy className="size-3.5" />
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="studio-gallery-hover-btn is-icon is-danger"
+                                onClick={() => void deleteAsset(asset)}
+                                title={t('common.delete')}
+                                aria-label={t('common.delete')}
+                              >
+                                <Trash2 className="size-3.5" />
+                              </button>
+                            </div>
                           </div>
                         </div>
-                      </div>
+                        <div className="studio-gallery-copy">
+                          <button type="button" onClick={() => openPreview(asset, assetPrompt)}>
+                            <h3 className="line-clamp-2">{assetPrompt || asset.filename || `#${asset.id}`}</h3>
+                          </button>
+                          <div className="studio-gallery-model">
+                            <span className="truncate font-mono">{asset.model || `#${asset.id}`}</span>
+                            <time dateTime={asset.created_at} title={formatBeijingTime(asset.created_at)}>
+                              {formatRelativeTime(asset.created_at, { variant: 'compact' })}
+                            </time>
+                          </div>
+                        </div>
+                      </article>
                     )
                   })}
                 </div>
@@ -1591,20 +1717,26 @@ export default function ImageStudioPortal() {
 
       {toast ? (
         <div className="pointer-events-none fixed inset-x-0 bottom-5 z-50 flex justify-center px-4">
-          <div className="pointer-events-auto rounded-xl border border-border/80 bg-card/95 px-4 py-2.5 text-sm shadow-lg backdrop-blur animate-image-studio-fade-in">
-            {toast}
+          <div className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-border/80 bg-card/95 px-4 py-2 text-xs font-medium shadow-xl backdrop-blur-md animate-image-studio-fade-in">
+            <Sparkles className="size-3.5 text-primary" />
+            <span>{toast}</span>
           </div>
         </div>
       ) : null}
 
-      <PortalImagePreviewDialog
+      <EnhancedLightboxDialog
         asset={previewAsset}
+        position={previewIndex}
+        count={previewAssets.length}
+        onNavigate={navigatePreview}
         imageURL={previewAsset ? imageSrc(previewAsset, assetURLs) : undefined}
         prompt={previewPrompt}
         open={Boolean(previewAsset)}
         onClose={closePreview}
         onDownload={(asset) => void downloadAsset(asset)}
-        onCopyPrompt={(text) => void copyPreviewPrompt(text)}
+        onCopyImage={(asset) => copyAssetImage(asset)}
+        onCopyPrompt={(_asset, text) => void copyPreviewPrompt(text)}
+        onContinueEdit={(asset, text) => void continueEditFromAsset(asset, text)}
         onUsePrompt={usePromptInStudio}
         onDelete={(asset) => {
           closePreview()
@@ -1612,228 +1744,18 @@ export default function ImageStudioPortal() {
         }}
       />
 
-      <Dialog
+      <GalleryReferencePickerDialog
         open={galleryPickerOpen}
-        onOpenChange={(next) => {
-          if (!next && !galleryPickerConfirming) {
-            setGalleryPickerOpen(false)
-            setGalleryPickerSelected(new Set())
-          }
-        }}
-      >
-        <DialogContent className="flex max-h-[min(88dvh,720px)] w-[min(720px,calc(100vw-1.5rem))] max-w-none flex-col gap-0 overflow-hidden p-0 sm:p-0">
-          <DialogHeader className="shrink-0 border-b border-border px-4 py-3 sm:px-5">
-            <DialogTitle>{t('imageStudioPortal.pickFromGallery')}</DialogTitle>
-            <DialogDescription>
-              {t('imageStudioPortal.pickFromGalleryDesc', {
-                remaining: Math.max(0, MAX_INPUT_IMAGES - inputImageDataURLs.length),
-                max: MAX_INPUT_IMAGES,
-              })}
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-5">
-            {galleryPickerLoading ? (
-              <div className="flex items-center justify-center py-16 text-muted-foreground">
-                <Loader2 className="size-6 animate-spin" />
-              </div>
-            ) : assets.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-border py-14 text-center">
-                <Images className="size-8 text-muted-foreground/50" />
-                <div className="text-sm text-muted-foreground">{t('imageStudioPortal.emptyGallery')}</div>
-                <p className="max-w-xs text-xs text-muted-foreground">{t('imageStudioPortal.pickFromGalleryEmptyHint')}</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                {assets.map((asset) => {
-                  const src = thumbnailSrc(asset, assetURLs)
-                  const selected = galleryPickerSelected.has(asset.id)
-                  return (
-                    <button
-                      key={asset.id}
-                      type="button"
-                      onClick={() => toggleGalleryPickerAsset(asset.id)}
-                      className={cn(
-                        'group relative aspect-square overflow-hidden rounded-xl border text-left transition-all',
-                        selected
-                          ? 'border-primary ring-2 ring-primary/35'
-                          : 'border-border/70 hover:border-primary/30',
-                      )}
-                    >
-                      <div className="image-studio-checkerboard size-full">
-                        {src ? (
-                          <img loading="lazy" decoding="async" src={src} alt={asset.filename} className="size-full object-cover" />
-                        ) : (
-                          <div className="flex size-full items-center justify-center text-muted-foreground">
-                            <Loader2 className="size-4 animate-spin" />
-                          </div>
-                        )}
-                      </div>
-                      <div
-                        className={cn(
-                          'absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded-full border shadow-sm transition-colors',
-                          selected
-                            ? 'border-primary bg-primary text-primary-foreground'
-                            : 'border-white/40 bg-black/45 text-white/90',
-                        )}
-                      >
-                        {selected ? <Check className="size-3.5" /> : null}
-                      </div>
-                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/65 to-transparent px-1.5 py-1">
-                        <span className="truncate text-[10px] text-white/90">#{asset.id}</span>
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-4 py-3 sm:px-5">
-            <div className="text-xs text-muted-foreground">
-              {t('imageStudioPortal.gallerySelectedCount', {
-                count: galleryPickerSelected.size,
-              })}
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={galleryPickerConfirming}
-                onClick={() => {
-                  setGalleryPickerOpen(false)
-                  setGalleryPickerSelected(new Set())
-                }}
-              >
-                {t('common.cancel')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={galleryPickerConfirming || galleryPickerSelected.size === 0}
-                onClick={() => void confirmGalleryPicker()}
-              >
-                {galleryPickerConfirming ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
-                {t('imageStudioPortal.addSelected')}
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+        assets={assets}
+        loading={galleryPickerLoading}
+        confirming={galleryPickerConfirming}
+        maxImages={MAX_INPUT_IMAGES}
+        currentCount={inputImageDataURLs.length}
+        getThumbnailSrc={(asset) => thumbnailSrc(asset, assetURLs)}
+        getPrompt={promptForAsset}
+        onClose={() => setGalleryPickerOpen(false)}
+        onConfirm={confirmGalleryPicker}
+      />
     </div>
-  )
-}
-
-function PortalImagePreviewDialog({
-  asset,
-  imageURL,
-  prompt,
-  open,
-  onClose,
-  onDownload,
-  onCopyPrompt,
-  onUsePrompt,
-  onDelete,
-}: {
-  asset: ImageAsset | null
-  imageURL?: string
-  prompt: string
-  open: boolean
-  onClose: () => void
-  onDownload: (asset: ImageAsset) => void
-  onCopyPrompt: (text: string) => void
-  onUsePrompt: (text: string) => void
-  onDelete: (asset: ImageAsset) => void
-}) {
-  const { t } = useTranslation()
-  if (!asset) return null
-
-  const resolution =
-    asset.actual_size ||
-    (asset.width > 0 && asset.height > 0 ? `${asset.width}x${asset.height}` : asset.requested_size || '-')
-  const format = asset.output_format?.trim()
-    ? asset.output_format.toUpperCase()
-    : asset.mime_type?.replace(/^image\//i, '').toUpperCase() || '-'
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent
-        className="!flex !h-[calc(100dvh-0.75rem)] !w-[min(1280px,calc(100vw-0.75rem))] !max-w-none flex-col gap-0 overflow-hidden p-0"
-        showCloseButton={false}
-      >
-        <DialogHeader className="sr-only">
-          <DialogTitle>{t('images.previewTitle')}</DialogTitle>
-          <DialogDescription>{asset.filename || `#${asset.id}`}</DialogDescription>
-        </DialogHeader>
-        <button
-          type="button"
-          onClick={onClose}
-          className="absolute right-3 top-3 z-10 inline-flex size-9 items-center justify-center rounded-full bg-black/60 text-white shadow-lg transition hover:bg-black/75"
-          aria-label={t('common.close')}
-        >
-          <X className="size-4" />
-        </button>
-        <div className="flex min-h-0 flex-1 items-center justify-center bg-black/92 p-3 sm:p-5">
-          {imageURL ? (
-            <img
-              key={imageURL}
-              src={imageURL}
-              alt={prompt || asset.filename}
-              className="h-full max-h-full w-full max-w-full rounded-md object-contain shadow-2xl"
-            />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center text-white/70">
-              <Loader2 className="size-8 animate-spin" />
-            </div>
-          )}
-        </div>
-        <div className="shrink-0 border-t border-border bg-background p-3 sm:p-3.5">
-          {prompt ? (
-            <p className="mb-3 line-clamp-2 text-sm leading-relaxed text-muted-foreground">{prompt}</p>
-          ) : null}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="grid w-full grid-cols-2 gap-2 sm:w-auto sm:min-w-[320px] sm:grid-cols-3">
-              <div className="min-w-0 rounded-md bg-muted/55 px-2.5 py-1.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/75">
-                  {t('images.resolution')}
-                </div>
-                <div className="mt-0.5 truncate font-mono text-xs text-foreground">{resolution}</div>
-              </div>
-              <div className="min-w-0 rounded-md bg-muted/55 px-2.5 py-1.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/75">
-                  {t('images.format')}
-                </div>
-                <div className="mt-0.5 truncate font-mono text-xs text-foreground">{format}</div>
-              </div>
-              <div className="min-w-0 rounded-md bg-muted/55 px-2.5 py-1.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/75">
-                  {t('images.model')}
-                </div>
-                <div className="mt-0.5 truncate font-mono text-xs text-foreground">{asset.model || '-'}</div>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center justify-end gap-1.5">
-              <Button size="sm" variant="outline" onClick={() => onDownload(asset)}>
-                <Download className="size-3.5" />
-                {t('images.download')}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => onCopyPrompt(prompt)} disabled={!prompt.trim()}>
-                <Copy className="size-3.5" />
-                {t('images.copyPrompt')}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => onUsePrompt(prompt)} disabled={!prompt.trim()}>
-                <Pencil className="size-3.5" />
-                {t('imageStudioPortal.usePrompt')}
-              </Button>
-              <Button size="sm" variant="destructive" onClick={() => onDelete(asset)}>
-                <Trash2 className="size-3.5" />
-                {t('common.delete')}
-              </Button>
-            </div>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
   )
 }

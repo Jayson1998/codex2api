@@ -17,12 +17,13 @@ func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]
 	fromClause := `FROM accounts
 		CROSS JOIN LATERAL jsonb_to_record(accounts.credentials) AS account_public(
 			upstream_type text, email text, base_url text, plan_type text,
-			models jsonb, api_key text, refresh_token text, scheduler_priority text,
+			models jsonb, models_source text, api_key text, refresh_token text, scheduler_priority text,
 			avatar_url text, verified_email boolean, project_id text,
 			antigravity_sync_error text, antigravity_sync_warning text,
 			antigravity_permissions text, antigravity_entitlements text, antigravity_quota text,
 			claude_usage_probe_at text, claude_usage_probe_error text,
 			claude_auth_kind text, kiro_auth_kind text, kiro_login_source text, kiro_usage text,
+			opencode_mode text, opencode_anthropic_base_url text, opencode_protocol_rules text, opencode_catalog_models text, opencode_usage text,
 			subscription_expires_at text, subscription_sync_state text, subscription_grace_until text
 		)`
 	credentialColumns := `
@@ -30,7 +31,7 @@ func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]
 		COALESCE(account_public.email, ''),
 		COALESCE(account_public.base_url, ''),
 		COALESCE(account_public.plan_type, ''),
-		COALESCE(account_public.models, '[]'::jsonb)::text,
+		COALESCE(account_public.models, '[]'::jsonb)::text, COALESCE(account_public.models_source,''),
 		COALESCE(account_public.api_key, '') <> '',
 		COALESCE(account_public.refresh_token, '') <> '',
 		COALESCE(account_public.scheduler_priority, ''),
@@ -47,6 +48,11 @@ func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]
 		COALESCE(account_public.kiro_auth_kind, ''),
 		COALESCE(account_public.kiro_login_source, ''),
 		COALESCE(account_public.kiro_usage, ''),
+		COALESCE(account_public.opencode_mode, ''),
+		COALESCE(account_public.opencode_anthropic_base_url, ''),
+		COALESCE(account_public.opencode_protocol_rules, ''),
+		COALESCE(account_public.opencode_catalog_models, ''),
+		COALESCE(account_public.opencode_usage, ''),
 		COALESCE(account_public.subscription_expires_at, ''),
 		COALESCE(account_public.subscription_sync_state, ''),
 		COALESCE(account_public.subscription_grace_until, '')`
@@ -58,7 +64,7 @@ func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]
 			COALESCE(json_extract(credentials, '$.email'), ''),
 			COALESCE(json_extract(credentials, '$.base_url'), ''),
 			COALESCE(json_extract(credentials, '$.plan_type'), ''),
-			COALESCE(json_extract(credentials, '$.models'), '[]'),
+			COALESCE(json_extract(credentials, '$.models'), '[]'), COALESCE(json_extract(credentials,'$.models_source'),''),
 			CASE WHEN COALESCE(json_extract(credentials, '$.api_key'), '') <> '' THEN 1 ELSE 0 END,
 			CASE WHEN COALESCE(json_extract(credentials, '$.refresh_token'), '') <> '' THEN 1 ELSE 0 END,
 			COALESCE(CAST(json_extract(credentials, '$.scheduler_priority') AS TEXT), ''),
@@ -75,6 +81,11 @@ func (db *DB) ListAccountListProjection(ctx context.Context, channel string) ([]
 			COALESCE(json_extract(credentials, '$.kiro_auth_kind'), ''),
 			COALESCE(json_extract(credentials, '$.kiro_login_source'), ''),
 			COALESCE(json_extract(credentials, '$.kiro_usage'), ''),
+			COALESCE(json_extract(credentials, '$.opencode_mode'), ''),
+			COALESCE(json_extract(credentials, '$.opencode_anthropic_base_url'), ''),
+			COALESCE(json_extract(credentials, '$.opencode_protocol_rules'), ''),
+			COALESCE(json_extract(credentials, '$.opencode_catalog_models'), ''),
+			COALESCE(json_extract(credentials, '$.opencode_usage'), ''),
 			COALESCE(json_extract(credentials, '$.subscription_expires_at'), ''),
 			COALESCE(json_extract(credentials, '$.subscription_sync_state'), ''),
 			COALESCE(json_extract(credentials, '$.subscription_grace_until'), '')`
@@ -120,19 +131,22 @@ func scanAccountListProjection(scanner accountProjectionScanner) (*AccountRow, e
 	var antigravitySyncError, antigravitySyncWarning, antigravityPermissions, antigravityQuota string
 	var claudeUsageProbeAt, claudeUsageProbeError, claudeAuthKind string
 	var kiroAuthKind, kiroLoginSource, kiroUsage string
+	var openCodeMode, openCodeAnthropicBaseURL, openCodeProtocolRules, openCodeCatalogModels, openCodeUsage string
 	var subscriptionExpiresAt, subscriptionSyncState, subscriptionGraceUntil string
 	var modelsRaw interface{}
+	var modelsSource string
 	var hasAPIKey, hasRefreshToken, verifiedEmail bool
 	if err := scanner.Scan(
 		&row.ID, &row.Name, &row.Type, &row.ProxyURL, &row.Status, &row.CooldownReason, &cooldownRaw,
 		&row.ErrorMessage, &row.Enabled, &row.Locked, &row.ScoreBiasOverride, &row.BaseConcurrencyOverride,
 		&tagsRaw, &createdRaw, &updatedRaw, &row.CredentialGeneration, &row.CredentialFamilyID,
-		&upstreamType, &email, &baseURL, &planType, &modelsRaw,
+		&upstreamType, &email, &baseURL, &planType, &modelsRaw, &modelsSource,
 		&hasAPIKey, &hasRefreshToken, &schedulerPriority,
 		&avatarURL, &verifiedEmail, &projectID,
 		&antigravitySyncError, &antigravitySyncWarning, &antigravityPermissions, &antigravityQuota,
 		&claudeUsageProbeAt, &claudeUsageProbeError, &claudeAuthKind,
 		&kiroAuthKind, &kiroLoginSource, &kiroUsage,
+		&openCodeMode, &openCodeAnthropicBaseURL, &openCodeProtocolRules, &openCodeCatalogModels, &openCodeUsage,
 		&subscriptionExpiresAt, &subscriptionSyncState, &subscriptionGraceUntil,
 	); err != nil {
 		return nil, fmt.Errorf("扫描账号列表投影失败: %w", err)
@@ -196,7 +210,16 @@ func scanAccountListProjection(scanner accountProjectionScanner) (*AccountRow, e
 	}
 	// 订阅状态筛选按快照行计算业务状态（到期/宽限期/同步状态）;投影缺了这三个键会让
 	// 全部账号被判成"状态未知"。
-	for key, value := range map[string]string{"kiro_auth_kind": kiroAuthKind, "kiro_login_source": kiroLoginSource, "kiro_usage": kiroUsage} {
+	for key, value := range map[string]string{
+		"kiro_auth_kind":              kiroAuthKind,
+		"kiro_login_source":           kiroLoginSource,
+		"kiro_usage":                  kiroUsage,
+		"opencode_mode":               openCodeMode,
+		"opencode_anthropic_base_url": openCodeAnthropicBaseURL,
+		"opencode_protocol_rules":     openCodeProtocolRules,
+		"opencode_catalog_models":     openCodeCatalogModels,
+		"opencode_usage":              openCodeUsage,
+	} {
 		if trimmed := strings.TrimSpace(value); trimmed != "" && trimmed != "{}" {
 			row.Credentials[key] = trimmed
 		}
@@ -212,6 +235,9 @@ func scanAccountListProjection(scanner accountProjectionScanner) (*AccountRow, e
 	}
 	if models := decodeProjectionStringSlice(modelsRaw); len(models) > 0 {
 		row.Credentials["models"] = models
+		if modelsSource != "" {
+			row.Credentials["models_source"] = modelsSource
+		}
 	}
 	if hasAPIKey {
 		row.Credentials["api_key"] = "configured"
